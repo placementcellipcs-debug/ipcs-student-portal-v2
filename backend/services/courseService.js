@@ -1,8 +1,23 @@
-const normalizeCourse = (value) => String(value || '')
-    .trim()
-    .replace(/^\d+\.\s*/, '')
-    .replace(/\s+/g, ' ')
-    .toLocaleLowerCase();
+const normalizeCourse = (value) => {
+    const course = String(value || '')
+        .trim()
+        .replace(/^\d+\.\s*/, '')
+        .replace(/&/g, ' and ')
+        .replace(/[–—-]/g, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase();
+
+    // Course labels are entered by different teams in long and short forms.
+    // Canonicalize only known aliases so an eligible student is not blocked
+    // by spelling, punctuation, or a common abbreviation.
+    if (/^(bms|bms cctv|bms and cctv|building management system(?:s)?(?: and cctv)?)$/.test(course)) return 'bms and cctv';
+    if (/^(dm|digital marketing)$/.test(course)) return 'digital marketing';
+    if (/^(it|information technology)$/.test(course)) return 'information technology it';
+    if (/^(embedded iot|embedded and iot|embedded internet of things)$/.test(course)) return 'embedded and iot';
+    return course;
+};
 
 const buildCourseGroups = (rows = []) => {
     const groups = new Map();

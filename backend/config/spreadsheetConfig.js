@@ -32,6 +32,7 @@ registerSheets('LEARNING_SPREADSHEET_ID', [
     'Study_Materials',
     'Talentino_Schedule',
     'Talentino_Attendance',
+    'Talentino_Online_Attendance',
     'Aptitude_Questions',
     'Aptitude_Results',
     'Talentino_Questions',

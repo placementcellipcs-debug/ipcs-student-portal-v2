@@ -1,9 +1,9 @@
-const mysqlEnabled = () => String(process.env.MYSQL_ENABLED || '').trim().toLowerCase() === 'true';
+const sheetWritesDisabled = () => String(process.env.MYSQL_SHEETS_WRITE_DISABLED || '').trim().toLowerCase() === 'true';
 
 const SHEETS_WRITE_BLOCKED = 'Google Sheets writes are disabled while MySQL is the portal backend. This workflow needs its MySQL save path enabled.';
 
 const assertGoogleSheetsWriteAllowed = () => {
-    if (!mysqlEnabled()) return;
+    if (!sheetWritesDisabled()) return;
     const error = new Error(SHEETS_WRITE_BLOCKED);
     error.code = 'MYSQL_SHEETS_WRITE_DISABLED';
     error.status = 503;

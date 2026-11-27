@@ -5,7 +5,7 @@ import { formatPortalDate, formatPortalTime } from '../../utils/portalDate';
 
 export default function TalentinoAttendance() {
   const { user } = useOutletContext();
-  const [data, setData] = useState({ stats: {}, attendanceHistory: [], isScheduledToday: false, hasMarkedToday: false });
+  const [data, setData] = useState({ stats: {}, attendanceHistory: [], onlineSessions: [], isScheduledToday: false, hasMarkedToday: false });
   const [loading, setLoading] = useState(true);
 
   // Form States
@@ -14,6 +14,8 @@ export default function TalentinoAttendance() {
   const [rating, setRating] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [attStatus, setAttStatus] = useState(null);
+  const [onlineSubmitting, setOnlineSubmitting] = useState('');
+  const [onlineStatus, setOnlineStatus] = useState(null);
 
   const fetchDashboardData = useCallback(async () => {
     if (!user || !user.email) return;
@@ -71,6 +73,20 @@ export default function TalentinoAttendance() {
     );
   };
 
+  const submitOnlineAttendance = async sessionId => {
+    setOnlineSubmitting(sessionId);
+    setOnlineStatus(null);
+    try {
+      const response = await api.post('/api/dashboard/attendance', { sessionId });
+      setOnlineStatus({ type: 'success', message: response.data?.message || 'Attendance was submitted for TPO review.' });
+      await fetchDashboardData();
+    } catch (error) {
+      setOnlineStatus({ type: 'error', message: error.response?.data?.message || 'Could not submit attendance. Please try again.' });
+    } finally {
+      setOnlineSubmitting('');
+    }
+  };
+
   const submitAttendance = async () => {
     setAttStatus({ type: 'info', message: 'Verifying location and syncing with server...' });
     try {
@@ -99,7 +115,7 @@ export default function TalentinoAttendance() {
     <div className="animate-fade-in" style={{ maxWidth: '1200px', margin: '0 auto', width: '100%' }}>
       <div style={{ marginBottom: '2.5rem' }}>
         <h2 style={{ margin: '0 0 5px 0', fontSize: '2.2rem', fontWeight: 900, color: '#fff', letterSpacing: '-0.5px' }}>Talentino Attendance</h2>
-        <p style={{ color: '#94a3b8', fontSize: '1rem', margin: 0 }}>Securely log your daily presence via GPS Geofencing.</p>
+        <p style={{ color: '#94a3b8', fontSize: '1rem', margin: 0 }}>Mark online Talentino sessions here, or record an offline session from its branch location.</p>
       </div>
       
       {/* Top Stats */}
@@ -133,6 +149,33 @@ export default function TalentinoAttendance() {
           <div style={{ fontSize: '0.85rem', color: '#64748b', fontWeight: 600 }}>Total missed or approved leaves</div>
         </div>
       </div>
+
+      {(data.onlineSessions || []).length > 0 && <section aria-label="Online Talentino sessions" style={{ background: 'var(--card-bg)', border: '1px solid rgba(45, 212, 191, .28)', borderRadius: '20px', padding: '24px', marginBottom: '28px' }}>
+        <div style={{ marginBottom: '16px' }}>
+          <h3 style={{ margin: 0, color: '#fff', fontSize: '1.25rem', fontWeight: 800 }}>Online Talentino sessions</h3>
+          <p style={{ margin: '6px 0 0', color: '#94a3b8', fontSize: '.9rem' }}>Your check-in will remain pending until your TPO reviews and confirms it.</p>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '12px' }}>
+          {data.onlineSessions.map(session => {
+            const status = String(session.status || '').toLowerCase();
+            const isReviewed = status === 'present' || status === 'absent';
+            const badgeColor = status === 'present' ? '#10b981' : status === 'absent' ? '#f87171' : status === 'pending' ? '#fbbf24' : '#2dd4bf';
+            return <article key={session.sessionId} style={{ padding: '16px', borderRadius: '14px', background: 'rgba(15,23,42,.72)', border: '1px solid var(--card-border)' }}>
+              <strong style={{ color: '#fff', display: 'block', fontSize: '1rem' }}>{session.title}</strong>
+              <span style={{ display: 'block', marginTop: '7px', color: '#94a3b8', fontSize: '.84rem' }}>{formatPortalDate(session.date, session.date)}{session.time ? ` · ${formatPortalTime(session.time, session.time)}` : ''}</span>
+              {session.description && <p style={{ margin: '9px 0 0', color: '#cbd5e1', fontSize: '.82rem', lineHeight: 1.5 }}>{session.description}</p>}
+              {session.location && <div style={{ marginTop: '8px', fontSize: '.82rem' }}>{/^https:\/\//i.test(session.location)
+                ? <a href={session.location} target="_blank" rel="noreferrer" style={{ color: '#7dd3fc', fontWeight: 700 }}>Open online meeting</a>
+                : <span style={{ color: '#94a3b8' }}>{session.location}</span>}</div>}
+              <span style={{ display: 'inline-flex', marginTop: '12px', padding: '5px 9px', borderRadius: '99px', color: badgeColor, background: `${badgeColor}20`, fontSize: '.72rem', fontWeight: 800, textTransform: 'uppercase' }}>{session.status || 'Ready to check in'}</span>
+              {!isReviewed && <button type="button" className="btn-action" disabled={Boolean(session.status) || Boolean(onlineSubmitting)} onClick={() => submitOnlineAttendance(session.sessionId)} style={{ display: 'block', width: '100%', marginTop: '13px', padding: '10px', background: '#0f9f95', color: '#fff', border: 0, borderRadius: '9px', fontWeight: 800, cursor: session.status ? 'default' : 'pointer', opacity: session.status ? .65 : 1 }}>
+                {onlineSubmitting === session.sessionId ? 'Submitting…' : session.status ? 'Awaiting TPO review' : 'Mark attendance for review'}
+              </button>}
+            </article>;
+          })}
+        </div>
+        {onlineStatus && <div role="status" className={`alert alert-${onlineStatus.type}`} style={{ marginTop: '14px' }}>{onlineStatus.message}</div>}
+      </section>}
 
       {/* Main Action Area */}
       <div style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', borderRadius: '24px', padding: '3rem 2.5rem', marginBottom: '3rem', boxShadow: '0 20px 40px rgba(0,0,0,0.3)', position: 'relative', overflow: 'hidden' }}>
@@ -204,7 +247,7 @@ export default function TalentinoAttendance() {
 
               const parsedTime = formatPortalTime(hist.timestamp) || 'Time unavailable';
               
-              let statusText = hist.rating >= 4 ? 'Optimal' : (hist.rating === 3 ? 'Standard' : 'Sub-Optimal');
+              let statusText = hist.mode === 'Online' ? `ONLINE · ${String(hist.status || 'REVIEWED').toUpperCase()}` : hist.rating >= 4 ? 'Optimal' : (hist.rating === 3 ? 'Standard' : 'Sub-Optimal');
 
               return (
                 <div key={idx} className="history-card">

@@ -37,7 +37,8 @@ const allowedOrigins = [...new Set([
 app.use(cors({
   origin: function (origin, callback) {
     // Allow requests with no origin (like mobile apps, curl, or Postman)
-    if (!origin || allowedOrigins.includes(origin)) {
+    const isStudentVercelPreview = /^https:\/\/ipcs-student-portal-v2(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(String(origin || ''));
+    if (!origin || allowedOrigins.includes(origin) || isStudentVercelPreview) {
       callback(null, true);
     } else {
       callback(new Error('Blocked by CORS policy'));

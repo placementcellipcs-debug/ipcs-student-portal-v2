@@ -103,6 +103,27 @@ const usesMysqlStudentDrives = () => isMysqlFeatureEnabled('MYSQL_STUDENT_DRIVES
 const usesMysqlStudentAttendance = () => isMysqlFeatureEnabled('MYSQL_TALENTINO_ATTENDANCE_ENABLED');
 const usesMysqlStudentDashboardReads = () => isMysqlFeatureEnabled('MYSQL_STUDENT_DASHBOARD_READS_ENABLED');
 const normalizeSheetHeader = (value) => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+const TALENTINO_ONLINE_ATTENDANCE_SHEET = 'Talentino_Online_Attendance';
+const TALENTINO_ONLINE_ATTENDANCE_HEADERS = [
+    'Attendance Request ID', 'Session ID', 'Session Title', 'Session Date', 'Student Email',
+    'Student Name', 'Roll Number', 'Branch', 'Course', 'Marked At', 'Status',
+    'Reviewed By', 'Reviewed At', 'Reviewer Notes',
+];
+const readArraySheetField = (row, headers, aliases, fallbackIndex = -1) => {
+    const wanted = new Set(aliases.map(normalizeSheetHeader));
+    const index = headers.findIndex(header => wanted.has(normalizeSheetHeader(header)));
+    const value = index >= 0 ? row?.[index] : fallbackIndex >= 0 ? row?.[fallbackIndex] : '';
+    return String(value ?? '').trim();
+};
+const onlineAttendanceRows = async () => {
+    try {
+        return await DatabaseService.getSheetData(`${TALENTINO_ONLINE_ATTENDANCE_SHEET}!A:N`, undefined, 30);
+    } catch (error) {
+        // The tab is created only when the first online session attendance is submitted.
+        if (error?.response?.status === 400 || /range|worksheet|sheet/i.test(String(error.message || ''))) return [];
+        throw error;
+    }
+};
 const getNewsletterColumns = (headerRow = []) => {
     const findColumn = (aliases, fallback) => {
         const normalizedAliases = new Set(aliases.map(normalizeSheetHeader));
@@ -214,7 +235,7 @@ const getDashboardData = async (req, res) => {
             useMysqlJobs ? Promise.resolve([]) : DatabaseService.getSheetData("Opening_Applied!A:O"),
             usesMysqlStudentDrives() ? Promise.resolve([]) : mysqlDashboardReads ? archivedRows('shared_placement', 'Event') : DatabaseService.getSheetData("Event!A:U"),
             usesMysqlStudentDrives() ? Promise.resolve([]) : mysqlDashboardReads ? archivedRows('shared_placement', 'Drive_Registration') : DatabaseService.getSheetData("Drive_Registration!A:J"),
-            mysqlDashboardReads || usesMysqlStudentAttendance() ? archivedRows('shared_learning', 'Talentino_Schedule') : DatabaseService.getSheetData("Talentino_Schedule!A:D"),
+            mysqlDashboardReads || usesMysqlStudentAttendance() ? archivedRows('shared_learning', 'Talentino_Schedule') : DatabaseService.getSheetData("Talentino_Schedule!A:Z"),
             usesMysqlStudentAttendance() ? mysqlStudentAttendanceService.getAttendanceRows()
                 : mysqlDashboardReads ? archivedRows('shared_learning', 'Talentino_Attendance') : DatabaseService.getSheetData("Talentino_Attendance!A:J"),
             useMysqlJobs ? Promise.resolve([]) : DatabaseService.getSheetData("NewsLetter!A:X", undefined, 60),
@@ -299,13 +320,54 @@ const getDashboardData = async (req, res) => {
         let attendanceHistory = [];
         let hasMarkedToday = false;
         let isScheduledToday = false;
+        const onlineSessions = [];
         const now = new Date();
         const todayStr = formatDateIndia(now);
+        const scheduleHeaders = schedData[0] || [];
+        const onlineRows = await onlineAttendanceRows();
+        const onlineHeaders = onlineRows[0] || [];
+        const onlineRequestsBySession = new Map();
+        for (let i = 1; i < onlineRows.length; i++) {
+            const rowEmail = normalize(readArraySheetField(onlineRows[i], onlineHeaders, ['student email', 'email', 'mail id'], 4));
+            const rowSession = readArraySheetField(onlineRows[i], onlineHeaders, ['session id', 'event id'], 1);
+            if (rowEmail !== email || !rowSession) continue;
+            const status = readArraySheetField(onlineRows[i], onlineHeaders, ['status', 'attendance status'], 10) || 'Pending';
+            const request = {
+                status,
+                sessionDate: readArraySheetField(onlineRows[i], onlineHeaders, ['session date', 'date'], 3),
+                markedAt: readArraySheetField(onlineRows[i], onlineHeaders, ['marked at', 'submitted at'], 9),
+                notes: readArraySheetField(onlineRows[i], onlineHeaders, ['reviewer notes', 'notes'], 13),
+            };
+            onlineRequestsBySession.set(rowSession, request);
+            if (/^(present|absent)$/i.test(status)) {
+                const dateStr = request.sessionDate || request.markedAt;
+                if (/^present$/i.test(status)) stats.attended++;
+                attendanceHistory.push({ timestamp: request.markedAt, rating: 0, dateStr, status, mode: 'Online', notes: request.notes });
+                if (isSameDay(dateStr, now)) hasMarkedToday = true;
+            }
+        }
         
         for (let i = 1; i < schedData.length; i++) {
-            if (branchMatches(schedData[i][2], actualBranch)) {
+            const scheduleBranch = readArraySheetField(schedData[i], scheduleHeaders, ['conducted in', 'branch', 'sitting branch'], 2);
+            if (branchMatches(scheduleBranch, actualBranch)) {
                 stats.totalConducted++;
-                if (isSameDay(schedData[i][0], now)) isScheduledToday = true;
+                const sessionDate = readArraySheetField(schedData[i], scheduleHeaders, ['date of talentino', 'date', 'session date'], 0);
+                const attendanceMode = readArraySheetField(schedData[i], scheduleHeaders, ['attendance mode', 'session mode', 'delivery mode', 'mode'], -1).toLowerCase();
+                const sessionStatus = readArraySheetField(schedData[i], scheduleHeaders, ['status', 'session status'], -1).toLowerCase();
+                const sessionId = readArraySheetField(schedData[i], scheduleHeaders, ['session id', 'event id', 'event reference'], -1);
+                if (isSameDay(sessionDate, now) && !/online/.test(attendanceMode)) isScheduledToday = true;
+                if (isSameDay(sessionDate, now) && /online/.test(attendanceMode) && sessionId && !/cancel|delete|reject/.test(sessionStatus)) {
+                    onlineSessions.push({
+                        sessionId,
+                        title: readArraySheetField(schedData[i], scheduleHeaders, ['session title', 'title', 'topic'], -1) || 'Talentino Online Session',
+                        date: sessionDate,
+                        time: readArraySheetField(schedData[i], scheduleHeaders, ['time', 'session time', 'time of the event'], -1),
+                        location: readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'meeting link', 'venue'], -1),
+                        description: readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1),
+                        branch: scheduleBranch,
+                        status: onlineRequestsBySession.get(sessionId)?.status || '',
+                    });
+                }
             }
         }
         
@@ -366,7 +428,7 @@ const getDashboardData = async (req, res) => {
             }
         }
 
-        return res.status(200).json({ success: true, userInfo, stats, appliedJobs, events, attendanceHistory, isScheduledToday, hasMarkedToday, vacancies, vacancyAccess, tpoInfo, driveRSVPs });
+        return res.status(200).json({ success: true, userInfo, stats, appliedJobs, events, attendanceHistory, isScheduledToday, hasMarkedToday, onlineSessions, vacancies, vacancyAccess, tpoInfo, driveRSVPs });
     } catch (error) { 
         return res.status(500).json({ success: false, message: "Server Error fetching dashboard." }); 
     }
@@ -568,7 +630,42 @@ const markAttendance = async (req, res) => {
         const mysqlAttendance = usesMysqlStudentAttendance();
         const student = await findStudent(email);
         if (!student) return res.status(404).json({ success: false, message: 'Student profile was not found.' });
-        const { rating, feedback, userLat, userLng } = req.body;
+        const { rating, feedback, userLat, userLng, sessionId: requestedSessionId } = req.body;
+        if (requestedSessionId) {
+            const scheduleRows = await DatabaseService.getSheetData('Talentino_Schedule!A:Z', undefined, 0);
+            const headers = scheduleRows[0] || [];
+            const session = scheduleRows.slice(1).find(row =>
+                readArraySheetField(row, headers, ['session id', 'event id', 'event reference'], -1) === String(requestedSessionId).trim()
+            );
+            if (!session) return res.status(404).json({ success: false, message: 'That online Talentino session could not be found.' });
+            const branch = readArraySheetField(session, headers, ['conducted in', 'branch', 'sitting branch'], 2);
+            const sessionDate = readArraySheetField(session, headers, ['date of talentino', 'date', 'session date'], 0);
+            const mode = readArraySheetField(session, headers, ['attendance mode', 'session mode', 'delivery mode', 'mode'], -1).toLowerCase();
+            const status = readArraySheetField(session, headers, ['status', 'session status'], -1).toLowerCase();
+            if (!/online/.test(mode)) return res.status(400).json({ success: false, message: 'This session does not accept online attendance.' });
+            if (!branchMatches(branch, student.branch)) return res.status(403).json({ success: false, message: 'This session is not assigned to your branch.' });
+            if (!isSameDay(sessionDate, new Date())) return res.status(400).json({ success: false, message: 'Online attendance can only be submitted on the scheduled session date.' });
+            if (/cancel|delete|reject/.test(status)) return res.status(400).json({ success: false, message: 'This Talentino session is no longer active.' });
+
+            await DatabaseService.ensureWorksheetWithHeaders(TALENTINO_ONLINE_ATTENDANCE_SHEET, TALENTINO_ONLINE_ATTENDANCE_HEADERS);
+            const existingRows = await DatabaseService.getSheetData(`${TALENTINO_ONLINE_ATTENDANCE_SHEET}!A:N`, undefined, 0);
+            const existingHeaders = existingRows[0] || [];
+            const duplicate = existingRows.slice(1).some(row =>
+                normalize(readArraySheetField(row, existingHeaders, ['student email', 'email', 'mail id'], 4)) === email
+                && readArraySheetField(row, existingHeaders, ['session id', 'event id'], 1) === String(requestedSessionId).trim()
+            );
+            if (duplicate) return res.status(409).json({ success: false, message: 'Your attendance for this session is already submitted or reviewed.' });
+
+            const markedAt = formatDateTimeIndia(new Date());
+            const attendanceRequestId = `TLO-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+            const sessionTitle = readArraySheetField(session, headers, ['session title', 'title', 'topic'], -1) || 'Talentino Online Session';
+            await DatabaseService.appendRowRaw(`${TALENTINO_ONLINE_ATTENDANCE_SHEET}!A:N`, [
+                attendanceRequestId, String(requestedSessionId).trim(), sessionTitle, sessionDate,
+                email, student.name, student.rollNo || '', student.branch, student.course, markedAt,
+                'Pending', '', '', '',
+            ]);
+            return res.status(200).json({ success: true, pendingApproval: true, message: 'Attendance submitted. Your TPO must review it before it is added to your attendance record.' });
+        }
         const latitude = Number(userLat);
         const longitude = Number(userLng);
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return res.status(400).json({ success: false, message: 'GPS required. Please enable Location Services.' });
@@ -585,9 +682,13 @@ const markAttendance = async (req, res) => {
         let isScheduledToday = false;
         const schedData = mysqlAttendance
             ? await mysqlLearningSourceService.getArchivedTabRows('shared_learning', 'Talentino_Schedule')
-            : await DatabaseService.getSheetData("Talentino_Schedule!A:D");
+            : await DatabaseService.getSheetData("Talentino_Schedule!A:Z");
         for (let i = 1; i < schedData.length; i++) {
-            if (branchMatches(schedData[i][2], student.branch) && isSameDay(schedData[i][0], now)) {
+            const scheduleHeaders = schedData[0] || [];
+            const branch = readArraySheetField(schedData[i], scheduleHeaders, ['conducted in', 'branch', 'sitting branch'], 2);
+            const mode = readArraySheetField(schedData[i], scheduleHeaders, ['attendance mode', 'session mode', 'delivery mode', 'mode'], -1).toLowerCase();
+            const sessionDate = readArraySheetField(schedData[i], scheduleHeaders, ['date of talentino', 'date', 'session date'], 0);
+            if (!/online/.test(mode) && branchMatches(branch, student.branch) && isSameDay(sessionDate, now)) {
                 isScheduledToday = true; break;
             }
         }

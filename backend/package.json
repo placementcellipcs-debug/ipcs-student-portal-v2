@@ -61,6 +61,8 @@
     "db:check-assessments": "node scripts/check-mysql-assessments.js",
     "db:preview-support-issues": "node scripts/load-support-issues.js",
     "db:load-support-issues": "node scripts/load-support-issues.js --apply",
+    "db:preview-portal-inquiries": "node ../database/scripts/load-portal-inquiries.js",
+    "db:load-portal-inquiries": "node ../database/scripts/load-portal-inquiries.js --apply",
     "db:check-support-issues": "node scripts/check-mysql-support-issues.js"
   },
   "type": "commonjs",

@@ -34,6 +34,7 @@ const workbookSources = [
   ['TPO Portal', 'LEARNING_SPREADSHEET_ID', tpoEnv.LEARNING_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'OPERATIONS_SPREADSHEET_ID', tpoEnv.OPERATIONS_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'ACADEMIC_SPREADSHEET_ID', tpoEnv.ACADEMIC_SPREADSHEET_ID || '1mhTuK_3dXLKk1DcUCTA7KFWHiCKirwmYP6l7wMLYPlo', tpoAuth],
+  ['TPO Portal', 'DESIGN_SPREADSHEET_ID', tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
   ['TPO Portal', 'PORTAL_AUDIT_SPREADSHEET_ID', tpoEnv.PORTAL_AUDIT_SPREADSHEET_ID || '11FH7p5rYIc0EmKvT6fd0PIIoc2ns8Vj-EjksX1BLZ-w', tpoAuth],
   ['TPO Portal', 'ASSET_SPREADSHEET_ID', tpoEnv.ASSET_SPREADSHEET_ID, tpoAuth],
 ].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim());
@@ -45,7 +46,25 @@ function sourceKey(sources) {
 }
 
 function isNonemptyRow(row) {
-  return (row || []).some(value => String(value ?? '').trim() !== '');
+  // Keep cells containing whitespace; they are not equivalent to empty cells.
+  return (row || []).some(value => String(value ?? '') !== '');
+}
+
+function columnLabel(columnNumber) {
+  let value = Math.max(1, Number(columnNumber) || 1);
+  let label = '';
+  while (value > 0) {
+    value -= 1;
+    label = String.fromCharCode(65 + (value % 26)) + label;
+    value = Math.floor(value / 26);
+  }
+  return label;
+}
+
+function quotedTabRange(sheet) {
+  const title = String(sheet.properties.title).replace(/'/g, "''");
+  const columns = Number(sheet.properties.gridProperties?.columnCount) || 702;
+  return `'${title}'!A:${columnLabel(columns)}`;
 }
 
 function normalizeCells(row) {
@@ -119,7 +138,7 @@ async function main() {
         fields: 'sheets(properties(title,gridProperties(columnCount)))',
       });
       const sheets = metadata.data.sheets || [];
-      const ranges = sheets.map(sheet => `'${String(sheet.properties.title).replace(/'/g, "''")}'!A:ZZ`);
+      const ranges = sheets.map(quotedTabRange);
       const response = ranges.length
         ? await sheetsApi.spreadsheets.values.batchGet({
           spreadsheetId,
@@ -134,7 +153,10 @@ async function main() {
         const tabName = sheet.properties.title;
         const rows = response.data.valueRanges?.[index]?.values || [];
         const headerIndex = rows.findIndex(isNonemptyRow);
-        const headers = headerIndex >= 0 ? (rows[headerIndex] || []).map(value => String(value ?? '')) : [];
+        const rowWidth = rows.reduce((width, row) => Math.max(width, (row || []).length), 0);
+        const headers = headerIndex >= 0
+          ? Array.from({ length: rowWidth }, (_, columnIndex) => String(rows[headerIndex]?.[columnIndex] ?? ''))
+          : [];
         const secretColumns = passwordColumns(headers);
         const sourceRows = new Map();
         let whitespaceOnlyRowsSkipped = 0;
@@ -193,7 +215,8 @@ async function main() {
         report.rowsWithValueDifferences += differing;
         report.passwordCellsExcludedFromLiteralComparison += passwordCells;
         report.whitespaceOnlyRowsSkippedBySnapshot += whitespaceOnlyRowsSkipped;
-        if (Number(sheet.properties.gridProperties?.columnCount || 0) > 702) report.tabsExceedingSnapshotColumnRange += 1;
+        const sourceColumnCount = Number(sheet.properties.gridProperties?.columnCount || 0);
+        if (sourceColumnCount > 18278) report.tabsExceedingSnapshotColumnRange += 1;
         tabReports.push({
           tab: tabName,
           rows: sourceRows.size,
@@ -204,7 +227,7 @@ async function main() {
           changedColumns: Object.fromEntries([...changedColumns].sort((left, right) => right[1] - left[1])),
           passwordCellsExcluded: passwordCells,
           whitespaceOnlyRowsSkipped,
-          sourceColumnsBeyondCapturedRange: Number(sheet.properties.gridProperties?.columnCount || 0) > 702,
+          sourceColumnsBeyondCapturedRange: sourceColumnCount > 18278,
         });
       }
     }

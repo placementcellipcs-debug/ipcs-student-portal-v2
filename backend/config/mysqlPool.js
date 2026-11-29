@@ -1,5 +1,7 @@
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+// Prefer the already allow-listed IPv4 route for the Hostinger MySQL endpoint.
+require('dns').setDefaultResultOrder('ipv4first');
 const mysql = require('mysql2/promise');
 
 let pool;

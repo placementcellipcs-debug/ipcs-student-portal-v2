@@ -1,10 +1,40 @@
 const { google } = require('googleapis');
 const path = require('path');
 const { guardGoogleSheetsClient } = require('../services/mysqlSheetWriteGuard');
+const mysqlPool = require('./mysqlPool');
+const mysqlSheetArchive = require('../services/mysqlSheetArchiveService');
 
 let connectionPromise;
+let driveAuthPromise;
+
+const connectDrive = async () => {
+    if (!driveAuthPromise) {
+        driveAuthPromise = (async () => {
+            try {
+                const auth = new google.auth.GoogleAuth({
+                    keyFile: path.join(__dirname, '../google-credentials.json'),
+                    scopes: ['https://www.googleapis.com/auth/drive'],
+                });
+                return await auth.getClient();
+            } catch (error) {
+                console.error('Google Drive authentication error:', error.message);
+                throw error;
+            }
+        })();
+    }
+    try {
+        return await driveAuthPromise;
+    } catch (error) {
+        driveAuthPromise = undefined;
+        throw error;
+    }
+};
 
 const connectSheet = async () => {
+    if (String(process.env.MYSQL_SHEET_ARCHIVE_ENABLED || '').trim().toLowerCase() === 'true') {
+        if (!mysqlPool.isEnabled()) throw new Error('MYSQL_SHEET_ARCHIVE_ENABLED requires MYSQL_ENABLED=true.');
+        return { auth: null, googleSheets: mysqlSheetArchive.makeSheetsApi() };
+    }
     if (!connectionPromise) {
         connectionPromise = (async () => {
             try {
@@ -38,3 +68,4 @@ const connectSheet = async () => {
 };
 
 module.exports = connectSheet;
+module.exports.connectDrive = connectDrive;

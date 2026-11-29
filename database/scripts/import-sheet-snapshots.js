@@ -59,7 +59,25 @@ function getSourceKey(sources) {
 }
 
 function isNonemptyRow(row) {
-    return (row || []).some(value => String(value ?? '').trim() !== '');
+    // A cell containing spaces is still source data and must not be discarded.
+    return (row || []).some(value => String(value ?? '') !== '');
+}
+
+function columnLabel(columnNumber) {
+    let value = Math.max(1, Number(columnNumber) || 1);
+    let label = '';
+    while (value > 0) {
+        value -= 1;
+        label = String.fromCharCode(65 + (value % 26)) + label;
+        value = Math.floor(value / 26);
+    }
+    return label;
+}
+
+function quotedTabRange(sheet) {
+    const title = String(sheet.properties.title).replace(/'/g, "''");
+    const columns = Number(sheet.properties.gridProperties?.columnCount) || 702;
+    return `'${title}'!A:${columnLabel(columns)}`;
 }
 
 function normalizeHeader(header) {
@@ -206,10 +224,10 @@ async function main() {
             const sheetsApi = google.sheets({ version: 'v4', auth: source.auth });
             const metadata = await sheetsApi.spreadsheets.get({
                 spreadsheetId,
-                fields: 'sheets(properties(title))',
+                fields: 'sheets(properties(title,gridProperties(columnCount)))',
             });
             const sheets = metadata.data.sheets || [];
-            const ranges = sheets.map(sheet => `'${String(sheet.properties.title).replace(/'/g, "''")}'!A:ZZ`);
+            const ranges = sheets.map(quotedTabRange);
             const response = ranges.length
                 ? await sheetsApi.spreadsheets.values.batchGet({
                     spreadsheetId,
@@ -223,7 +241,10 @@ async function main() {
                 const tabName = sheet.properties.title;
                 const rows = response.data.valueRanges?.[sheetIndex]?.values || [];
                 const headerRowIndex = rows.findIndex(isNonemptyRow);
-                const headers = headerRowIndex >= 0 ? (rows[headerRowIndex] || []).map(value => String(value ?? '')) : [];
+                const rowWidth = rows.reduce((width, row) => Math.max(width, (row || []).length), 0);
+                const headers = headerRowIndex >= 0
+                    ? Array.from({ length: rowWidth }, (_, index) => String(rows[headerRowIndex]?.[index] ?? ''))
+                    : [];
                 const headerRowNumber = headerRowIndex >= 0 ? headerRowIndex + 1 : null;
                 const manifest = [sourceKey, tabName, JSON.stringify(source.sources), JSON.stringify(headers), headerRowNumber, 0, runId];
                 const [previousManifests] = await pool.execute(
@@ -261,7 +282,10 @@ async function main() {
                 for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
                     if (rowIndex === headerRowIndex || !isNonemptyRow(rows[rowIndex])) continue;
                     const sheetRowNumber = rowIndex + 1;
-                    const originalCells = [...rows[rowIndex]];
+                    // Sheets omits trailing blank cells from API responses. Pad
+                    // every saved row to the widest returned row in this tab so
+                    // blank cells remain explicit and interior positions align.
+                    const originalCells = Array.from({ length: rowWidth }, (_, index) => rows[rowIndex]?.[index] ?? '');
                     const passwordResult = await protectPasswordFields(headers, originalCells, sourceKey, tabName);
                     passwordHashCount += passwordResult.hashed;
                     unsupportedPasswordHashCount += passwordResult.unsupported;

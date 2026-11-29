@@ -7,6 +7,7 @@ const connectSheet = require('./config/db');
 dotenv.config();
 
 const app = express();
+const mysqlSheetArchiveEnabled = String(process.env.MYSQL_SHEET_ARCHIVE_ENABLED || '').trim().toLowerCase() === 'true';
 const requiredWorkbookEnv = [
   'STUDENT_DATA_SPREADSHEET_ID',
   'PLACEMENT_SPREADSHEET_ID',
@@ -15,7 +16,11 @@ const requiredWorkbookEnv = [
   'GAMEPAL_SPREADSHEET_ID',
 ];
 const missingWorkbookEnv = requiredWorkbookEnv.filter((name) => !String(process.env[name] || '').trim());
-if (missingWorkbookEnv.length) {
+if (mysqlSheetArchiveEnabled && String(process.env.MYSQL_ENABLED || '').trim().toLowerCase() !== 'true') {
+  throw new Error('MYSQL_SHEET_ARCHIVE_ENABLED requires MYSQL_ENABLED=true.');
+} else if (mysqlSheetArchiveEnabled) {
+  console.info('[startup] Student sheet-shaped data operations will use the MySQL archive.');
+} else if (missingWorkbookEnv.length) {
   console.error(`[startup] Missing spreadsheet routing variables: ${missingWorkbookEnv.join(', ')}`);
 } else {
   console.info('[startup] All five spreadsheet routing variables are configured.');
@@ -53,8 +58,9 @@ app.use(cors({
 app.use(express.json({ limit: '50mb' })); 
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Initialize DB Connection
-connectSheet().catch((err) => {
+// Initialize the active data store. The archive mode does not initialize the
+// Google Sheets API at all; file upload integrations remain separately configured.
+if (!mysqlSheetArchiveEnabled) connectSheet().catch((err) => {
     console.error("Warning: Initial connection check failed.", err.message);
 });
 

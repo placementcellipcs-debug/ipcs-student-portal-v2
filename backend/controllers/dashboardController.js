@@ -1,5 +1,6 @@
 const DatabaseService = require('../services/dbService');
 const connectSheet = require('../config/db');
+const connectGoogleDrive = connectSheet.connectDrive;
 const axios = require('axios');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -488,7 +489,7 @@ const getDriveAlerts = async (req, res) => {
 };
 
 const getVacancyData = async (req, res) => {
-    if (isMysqlFeatureEnabled('MYSQL_JOB_APPLICATIONS_ENABLED')) {
+    if (isMysqlFeatureEnabled('MYSQL_JOB_APPLICATIONS_ENABLED') || usesMysqlStudentDashboardReads()) {
         try {
             const data = await MySqlApplicationService.getVacancyData({ email: req.user?.email });
             return res.status(200).json({ success: true, ...data, source: 'mysql' });
@@ -510,7 +511,7 @@ const getAppDownloads = async (req, res) => {
         if (!folderId) return res.status(503).json({ success: false, message: 'App downloads are not configured.' });
 
         const { google } = require('googleapis');
-        const { auth } = await connectSheet();
+        const auth = await connectGoogleDrive();
         const drive = google.drive({ version: 'v3', auth });
         const response = await DatabaseService.withRetry(() => drive.files.list({
             q: `'${folderId.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' in parents and trashed = false`,
@@ -554,7 +555,7 @@ const createAppDownloadLink = async (req, res) => {
         const folderId = String(process.env.APP_DOWNLOADS_DRIVE_FOLDER_ID || '12xh3OO3wZ1TDZcIg6kbmo1kmJKugi4yV').trim();
         if (!folderId) return res.status(503).json({ success: false, message: 'App downloads are not configured.' });
         const { google } = require('googleapis');
-        const { auth } = await connectSheet();
+        const auth = await connectGoogleDrive();
         const drive = google.drive({ version: 'v3', auth });
         const response = await DatabaseService.withRetry(() => drive.files.list({
             q: `'${folderId.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' in parents and trashed = false`,
@@ -599,7 +600,7 @@ const streamAppDownload = async (req, res) => {
         }
 
         const { google } = require('googleapis');
-        const { auth } = await connectSheet();
+        const auth = await connectGoogleDrive();
         const drive = google.drive({ version: 'v3', auth });
         const response = await drive.files.get({ fileId: claims.fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' });
         const filename = String(claims.fileName || `Talenzo.${claims.appType}`).replace(/[\\/\r\n\u0000-\u001f\u007f]/g, '_').replace(/[";]/g, '').trim() || `Talenzo.${claims.appType}`;
@@ -744,7 +745,10 @@ const markAttendance = async (req, res) => {
 
 // 3. APPLY FOR JOB
 const applyForJob = async (req, res) => {
-    if (isMysqlFeatureEnabled('MYSQL_JOB_APPLICATIONS_ENABLED')) {
+    // If a student is seeing MySQL vacancies, keep the application write on
+    // MySQL too. Mixing the database vacancy feed with a Sheets-only apply
+    // route makes valid openings look unavailable and drops the application.
+    if (isMysqlFeatureEnabled('MYSQL_JOB_APPLICATIONS_ENABLED') || usesMysqlStudentDashboardReads()) {
         try {
             const result = await MySqlApplicationService.applyForOpening({
                 email: req.user?.email,

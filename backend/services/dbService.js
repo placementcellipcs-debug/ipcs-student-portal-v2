@@ -1,9 +1,11 @@
 const connectSheet = require('../config/db');
 const spreadsheetConfig = require('../config/spreadsheetConfig');
 const { assertGoogleSheetsWriteAllowed } = require('./mysqlSheetWriteGuard');
+const MysqlSheetArchiveService = require('./mysqlSheetArchiveService');
 const NodeCache = require('node-cache');
 
 const dbCache = new NodeCache({ stdTTL: 600, checkperiod: 120 });
+const usesMysqlSheetArchive = () => String(process.env.MYSQL_SHEET_ARCHIVE_ENABLED || '').trim().toLowerCase() === 'true';
 
 class DatabaseService {
     static flushCache() {
@@ -24,10 +26,15 @@ class DatabaseService {
     }
 
     static getSpreadsheetId(sheetOrRange, explicitSpreadsheetId) {
+        if (usesMysqlSheetArchive()) return MysqlSheetArchiveService.getSourceKeyForRange(sheetOrRange);
         return spreadsheetConfig.getSpreadsheetId(sheetOrRange, explicitSpreadsheetId);
     }
 
     static hasSpreadsheetId(sheetOrRange) {
+        if (usesMysqlSheetArchive()) {
+            try { MysqlSheetArchiveService.getSourceKeyForRange(sheetOrRange); return true; }
+            catch { return false; }
+        }
         return spreadsheetConfig.hasSpreadsheetId(sheetOrRange);
     }
 
@@ -36,11 +43,19 @@ class DatabaseService {
             ttlSeconds = targetSpreadsheetId;
             targetSpreadsheetId = undefined;
         }
-        targetSpreadsheetId = this.getSpreadsheetId(range, targetSpreadsheetId);
+        targetSpreadsheetId = usesMysqlSheetArchive()
+            ? String(targetSpreadsheetId || 'mysql-archive')
+            : this.getSpreadsheetId(range, targetSpreadsheetId);
         const cacheKey = `SHEET_${targetSpreadsheetId}_${range}_${ttlSeconds}`;
         const shouldCache = ttlSeconds > 0;
         let data = shouldCache ? dbCache.get(cacheKey) : null;
         if (data) return data; 
+
+        if (usesMysqlSheetArchive()) {
+            data = await MysqlSheetArchiveService.getValues(range);
+            if (shouldCache) dbCache.set(cacheKey, data, ttlSeconds);
+            return data;
+        }
 
         const { googleSheets, auth } = await connectSheet();
 
@@ -56,6 +71,11 @@ class DatabaseService {
     }
 
     static async appendRow(range, rowData, targetSpreadsheetId) {
+        if (usesMysqlSheetArchive()) {
+            await MysqlSheetArchiveService.appendRow(range, rowData);
+            dbCache.flushAll();
+            return true;
+        }
         assertGoogleSheetsWriteAllowed();
         targetSpreadsheetId = this.getSpreadsheetId(range, targetSpreadsheetId);
         const { googleSheets, auth } = await connectSheet();
@@ -74,6 +94,15 @@ class DatabaseService {
     }
 
     static async appendRowRaw(range, rowData, targetSpreadsheetId) {
+        if (usesMysqlSheetArchive()) {
+            const parsed = range.slice(range.lastIndexOf('!') + 1).match(/^([A-Z]+)(?:\d+)?(?::([A-Z]+))?$/i);
+            const startColumn = parsed?.[1] || 'A';
+            const { rowNumber } = await MysqlSheetArchiveService.appendRow(range, rowData);
+            const endColumn = parsed?.[2] || startColumn;
+            dbCache.flushAll();
+            const tabName = range.slice(0, range.lastIndexOf('!')).replace(/^'/, '').replace(/'$/, '').replace(/''/g, "'");
+            return `'${tabName.replace(/'/g, "''")}'!${startColumn}${rowNumber}:${endColumn}${rowNumber}`;
+        }
         assertGoogleSheetsWriteAllowed();
         targetSpreadsheetId = this.getSpreadsheetId(range, targetSpreadsheetId);
         const { googleSheets, auth } = await connectSheet();
@@ -92,6 +121,7 @@ class DatabaseService {
     }
 
     static async ensureWorksheetWithHeaders(title, headers, targetSpreadsheetId) {
+        if (usesMysqlSheetArchive()) return MysqlSheetArchiveService.ensureTab(title, headers);
         assertGoogleSheetsWriteAllowed();
         targetSpreadsheetId = this.getSpreadsheetId(title, targetSpreadsheetId);
         const { googleSheets, auth } = await connectSheet();
@@ -148,6 +178,11 @@ class DatabaseService {
 
     // New method to update a specific row (used for GamePal streaks/scores)
     static async updateRow(range, rowData, targetSpreadsheetId) {
+        if (usesMysqlSheetArchive()) {
+            const result = await MysqlSheetArchiveService.updateRange(range, rowData);
+            dbCache.flushAll();
+            return result;
+        }
         assertGoogleSheetsWriteAllowed();
         targetSpreadsheetId = this.getSpreadsheetId(range, targetSpreadsheetId);
         const { googleSheets, auth } = await connectSheet();
@@ -165,6 +200,11 @@ class DatabaseService {
     }
 
     static async updateRanges(updates, targetSpreadsheetId) {
+        if (usesMysqlSheetArchive()) {
+            const result = await MysqlSheetArchiveService.updateRanges(updates);
+            dbCache.flushAll();
+            return result;
+        }
         assertGoogleSheetsWriteAllowed();
         const { googleSheets, auth } = await connectSheet();
         const updatesBySpreadsheet = new Map();

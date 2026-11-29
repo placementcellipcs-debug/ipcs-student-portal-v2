@@ -32,9 +32,31 @@ const workbookSources = [
     ['TPO Portal', 'LEARNING_SPREADSHEET_ID', tpoEnv.LEARNING_SPREADSHEET_ID, tpoAuth],
     ['TPO Portal', 'OPERATIONS_SPREADSHEET_ID', tpoEnv.OPERATIONS_SPREADSHEET_ID, tpoAuth],
     ['TPO Portal', 'ACADEMIC_SPREADSHEET_ID', tpoEnv.ACADEMIC_SPREADSHEET_ID || '1mhTuK_3dXLKk1DcUCTA7KFWHiCKirwmYP6l7wMLYPlo', tpoAuth],
+    ['TPO Portal', 'DESIGN_SPREADSHEET_ID', tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
     ['TPO Portal', 'PORTAL_AUDIT_SPREADSHEET_ID', tpoEnv.PORTAL_AUDIT_SPREADSHEET_ID || '11FH7p5rYIc0EmKvT6fd0PIIoc2ns8Vj-EjksX1BLZ-w', tpoAuth],
     ['TPO Portal', 'ASSET_SPREADSHEET_ID', tpoEnv.ASSET_SPREADSHEET_ID, tpoAuth],
 ].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim());
+
+function columnLabel(columnNumber) {
+    let value = Math.max(1, Number(columnNumber) || 1);
+    let label = '';
+    while (value > 0) {
+        value -= 1;
+        label = String.fromCharCode(65 + (value % 26)) + label;
+        value = Math.floor(value / 26);
+    }
+    return label;
+}
+
+function isNonemptyRow(row) {
+    return (row || []).some(value => String(value ?? '') !== '');
+}
+
+function quotedTabRange(sheet) {
+    const title = String(sheet.properties.title).replace(/'/g, "''");
+    const columns = Number(sheet.properties.gridProperties?.columnCount) || 702;
+    return `'${title}'!A:${columnLabel(columns)}`;
+}
 
 function headerKey(header) {
     return String(header || '').normalize('NFKC').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
@@ -68,25 +90,25 @@ async function main() {
         const sheetsApi = google.sheets({ version: 'v4', auth: source.auth });
         const metadata = await sheetsApi.spreadsheets.get({
             spreadsheetId,
-            fields: 'sheets(properties(title))',
+            fields: 'sheets(properties(title,gridProperties(columnCount)))',
         });
         const sheets = metadata.data.sheets || [];
-        const ranges = sheets.map(sheet => `'${String(sheet.properties.title).replace(/'/g, "''")}'!A:ZZ`);
+        const ranges = sheets.map(quotedTabRange);
         const response = ranges.length
             ? await sheetsApi.spreadsheets.values.batchGet({
                 spreadsheetId,
                 ranges,
                 majorDimension: 'ROWS',
-                valueRenderOption: 'UNFORMATTED_VALUE',
+                valueRenderOption: 'FORMATTED_VALUE',
             })
             : { data: { valueRanges: [] } };
 
         for (const [index, sheet] of sheets.entries()) {
             const values = response.data.valueRanges?.[index]?.values || [];
             const title = sheet.properties.title;
-            const nonempty = values.filter(row => row.some(value => String(value ?? '').trim() !== ''));
-            const headers = nonempty[0] || [];
-            const records = headers.length ? nonempty.slice(1) : nonempty;
+            const headerIndex = values.findIndex(isNonemptyRow);
+            const headers = headerIndex >= 0 ? values[headerIndex] || [] : [];
+            const records = values.filter((row, rowIndex) => rowIndex !== headerIndex && isNonemptyRow(row));
             const seen = new Set();
             let duplicateStableKeys = 0;
             for (const row of records) {

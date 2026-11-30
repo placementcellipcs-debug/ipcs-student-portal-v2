@@ -37,6 +37,7 @@ const workbookSources = [
   ['TPO Portal', 'LEARNING_SPREADSHEET_ID', tpoEnv.LEARNING_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'OPERATIONS_SPREADSHEET_ID', tpoEnv.OPERATIONS_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'ACADEMIC_SPREADSHEET_ID', tpoEnv.ACADEMIC_SPREADSHEET_ID || '1mhTuK_3dXLKk1DcUCTA7KFWHiCKirwmYP6l7wMLYPlo', tpoAuth],
+  ['TPO Portal', 'BANGALORE_ATTENDANCE_SPREADSHEET_ID', tpoEnv.BANGALORE_ATTENDANCE_SPREADSHEET_ID || tpoEnv.ATTENDANCE_SPREADSHEET_ID || '1Ba2Nk8IiMmBh-jvxbBKLosCLi_De-uMHEzgeNz0mRik', tpoAuth, 'tpo_academic'],
   ['TPO Portal', 'DESIGN_SPREADSHEET_ID', process.env.MYSQL_SHEET_VERIFY_DESIGN_ID || tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
   ['TPO Portal', 'PORTAL_AUDIT_SPREADSHEET_ID', tpoEnv.PORTAL_AUDIT_SPREADSHEET_ID || '11FH7p5rYIc0EmKvT6fd0PIIoc2ns8Vj-EjksX1BLZ-w', tpoAuth],
   ['TPO Portal', 'ASSET_SPREADSHEET_ID', tpoEnv.ASSET_SPREADSHEET_ID, tpoAuth],
@@ -44,6 +45,8 @@ const workbookSources = [
   .filter(([, , spreadsheetId]) => !requestedSpreadsheetIds.size || requestedSpreadsheetIds.has(String(spreadsheetId)));
 
 function sourceKey(sources) {
+  const explicit = sources.find(source => source.sourceKey)?.sourceKey;
+  if (explicit) return explicit;
   const setting = sources[0]?.setting || 'unknown_source';
   const slug = setting.replace(/_SPREADSHEET_ID$/i, '').toLowerCase();
   return sources.length > 1 ? `shared_${slug}` : `${sources[0].portal === 'Student Portal' ? 'student' : 'tpo'}_${slug}`;
@@ -108,10 +111,10 @@ function parseJson(value) {
 
 async function main() {
   const grouped = new Map();
-  for (const [portal, setting, spreadsheetId, auth] of workbookSources) {
+  for (const [portal, setting, spreadsheetId, auth, explicitSourceKey] of workbookSources) {
     const existing = grouped.get(String(spreadsheetId));
-    if (existing) existing.sources.push({ portal, setting });
-    else grouped.set(String(spreadsheetId), { sources: [{ portal, setting }], auth });
+    if (existing) existing.sources.push({ portal, setting, sourceKey: explicitSourceKey });
+    else grouped.set(String(spreadsheetId), { sources: [{ portal, setting, sourceKey: explicitSourceKey }], auth });
   }
 
   const pool = mysqlPool.getPool();

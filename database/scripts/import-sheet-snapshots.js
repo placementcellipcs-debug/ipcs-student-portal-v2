@@ -42,6 +42,9 @@ const configuredWorkbooks = [
     ['TPO Portal', 'LEARNING_SPREADSHEET_ID', tpoEnv.LEARNING_SPREADSHEET_ID, tpoAuth],
     ['TPO Portal', 'OPERATIONS_SPREADSHEET_ID', tpoEnv.OPERATIONS_SPREADSHEET_ID, tpoAuth],
     ['TPO Portal', 'ACADEMIC_SPREADSHEET_ID', tpoEnv.ACADEMIC_SPREADSHEET_ID || '1mhTuK_3dXLKk1DcUCTA7KFWHiCKirwmYP6l7wMLYPlo', tpoAuth],
+    // The Bangalore attendance workbook shares the tpo_academic archive group;
+    // it was previously imported by a separate one-off loader.
+    ['TPO Portal', 'BANGALORE_ATTENDANCE_SPREADSHEET_ID', tpoEnv.BANGALORE_ATTENDANCE_SPREADSHEET_ID || tpoEnv.ATTENDANCE_SPREADSHEET_ID || '1Ba2Nk8IiMmBh-jvxbBKLosCLi_De-uMHEzgeNz0mRik', tpoAuth, 'tpo_academic'],
     // Design Studio keeps its own workbook in the TPO backend. Include it in
     // the one-time archive so its active tasks, uploads, categories, social
     // posts, activity, and settings can be reconciled before MySQL cutover.
@@ -59,6 +62,8 @@ function settingKey(setting) {
 }
 
 function getSourceKey(sources) {
+    const explicit = sources.find(source => source.sourceKey)?.sourceKey;
+    if (explicit) return explicit;
     const settings = [...new Set(sources.map(source => source.setting))];
     const slug = settingKey(settings[0] || 'unknown_source');
     return sources.length > 1 ? `shared_${slug}` : `${sources[0].portal === 'Student Portal' ? 'student' : 'tpo'}_${slug}`;
@@ -218,10 +223,10 @@ async function main() {
     await pool.execute('INSERT INTO source_import_runs (id, status) VALUES (?, ?)', [runId, 'running']);
     try {
         const grouped = new Map();
-        for (const [portal, setting, spreadsheetId, auth] of configuredWorkbooks) {
+        for (const [portal, setting, spreadsheetId, auth, sourceKey] of configuredWorkbooks) {
             const entry = grouped.get(String(spreadsheetId));
-            if (entry) entry.sources.push({ portal, setting });
-            else grouped.set(String(spreadsheetId), { sources: [{ portal, setting }], auth });
+            if (entry) entry.sources.push({ portal, setting, sourceKey });
+            else grouped.set(String(spreadsheetId), { sources: [{ portal, setting, sourceKey }], auth });
         }
         workbookCount = grouped.size;
 

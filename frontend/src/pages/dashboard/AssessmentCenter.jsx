@@ -16,6 +16,9 @@ export default function AssessmentCenter() {
   const [aptHistory, setAptHistory] = useState([]);
   const [talHistory, setTalHistory] = useState([]);
   const [techHistory, setTechHistory] = useState([]);
+  const [hubLoading, setHubLoading] = useState(true);
+  const [hubError, setHubError] = useState('');
+  const [hubReloadKey, setHubReloadKey] = useState(0);
   const [levelData, setLevelData] = useState({ 1: [], 2: [], 3: [] });
   const [viewingResult, setViewingResult] = useState(null);
   const [examSessionId, setExamSessionId] = useState(null);
@@ -29,23 +32,27 @@ export default function AssessmentCenter() {
   const [globalTimeSpent, setGlobalTimeSpent] = useState(0);
   const [isSurrendered, setIsSurrendered] = useState(false);
 
-  const fetchHubData = useCallback(() => {
-    if (!user || !user.email) return;
-    
-    api.get('/api/dashboard/aptitude/leaderboard')
-      .then(res => { if (res.data.success) setLeaderboard(res.data.leaderboard); })
-      .catch((error) => console.error('Failed to load aptitude leaderboard:', error));
-      
-    api.post('/api/dashboard/aptitude/history')
-      .then(res => { 
-        if (res.data.success) {
-            const history = res.data.history || [];
-            setAptHistory(history.filter((item) => item.type === 'aptitude'));
-            setTalHistory(history.filter(h => h.type === 'talentino' || (!h.type && h.levelReached?.includes("Test"))));
-            setTechHistory(history.filter(h => h.type === 'technical' || (!h.type && h.levelReached === user.course)));
-        }
-      }).catch((error) => console.error('Failed to load assessment history:', error));
-  }, [user]);
+  const fetchHubData = useCallback(async () => {
+    if (!user?.email) return;
+    setHubLoading(true);
+    setHubError('');
+    const results = await Promise.allSettled([
+      api.get('/api/dashboard/aptitude/leaderboard', { timeout: 30000 }).then((res) => {
+        if (!res.data?.success) throw new Error(res.data?.message || 'Aptitude rankings could not be loaded.');
+        setLeaderboard(res.data.leaderboard || []);
+      }),
+      api.post('/api/dashboard/aptitude/history', {}, { timeout: 30000 }).then((res) => {
+        if (!res.data?.success) throw new Error(res.data?.message || 'Assessment history could not be loaded.');
+        const history = res.data.history || [];
+        setAptHistory(history.filter((item) => item.type === 'aptitude'));
+        setTalHistory(history.filter((item) => item.type === 'talentino' || (!item.type && item.levelReached?.includes('Test'))));
+        setTechHistory(history.filter((item) => item.type === 'technical' || (!item.type && item.levelReached === user.course)));
+      }),
+    ]);
+    const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason?.response?.data?.message || result.reason?.message || 'Assessment information could not be loaded.');
+    setHubError(errors.join(' '));
+    setHubLoading(false);
+  }, [user?.email, user?.course]);
 
   const submitFinalScore = useCallback(async (finalLevel, surrenderFlag = false) => {
     try {
@@ -69,8 +76,8 @@ export default function AssessmentCenter() {
   }, [activeExamType, examSessionId, userAnswers]);
 
   useEffect(() => {
-    if (view === 'hub') fetchHubData();
-  }, [view, fetchHubData]);
+    if (view === 'hub') void fetchHubData();
+  }, [view, fetchHubData, hubReloadKey]);
 
   // Exam Timer
   useEffect(() => {
@@ -155,15 +162,17 @@ export default function AssessmentCenter() {
             </div>
             <div className="assessment-hero-progress">
               <span className="assessment-hero-icon"><i className="ph-fill ph-brain"></i></span>
-              <div><strong>{aptHistory.length + talHistory.length + techHistory.length}</strong><span>assessments completed</span></div>
+              <div><strong>{hubLoading || hubError ? '—' : aptHistory.length + talHistory.length + techHistory.length}</strong><span>assessments completed</span></div>
             </div>
             <div className="assessment-hero-foot"><i className="ph ph-sparkle"></i> Every attempt is progress. Choose a path and take it one question at a time.</div>
           </section>
 
           <div className="assessment-path-heading">
             <div><p className="eyebrow">Choose your path</p><h2>Practice, progress, prepare</h2></div>
-            <span>{leaderboard.length} students on the aptitude board</span>
+            <span>{hubLoading || hubError ? 'Rankings and history update here' : `${leaderboard.length} students on the aptitude board`}</span>
           </div>
+
+          {hubError && <div className="alert alert-error" role="alert"><span>{hubError}{hubLoading ? '' : ' Some counts may be unavailable.'}</span><button type="button" className="btn-action" onClick={() => { setHubLoading(true); setHubReloadKey((key) => key + 1); }}>Try again</button></div>}
 
           <div className="assessment-path-grid">
             

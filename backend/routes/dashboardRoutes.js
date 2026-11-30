@@ -29,6 +29,7 @@ router.post('/profile/password', authenticateToken, dashboardController.updatePa
 
 // Support
 router.post('/support/issue', authenticateToken, dashboardController.submitIssue);
+router.get('/support/issues', authenticateToken, dashboardController.getStudentSupportIssues);
 
 // NOTE: We will add Study Materials and Aptitude endpoints here in the next step!
 // router.post('/study-materials', authenticateToken, getStudyMaterialsList);

@@ -16,16 +16,21 @@ export default function LeaveApplications() {
   const { user } = useOutletContext();
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState(null);
   const [form, setForm] = useState({ type: 'Leave Request', startDate: localToday(), endDate: localToday(), reason: '' });
 
   const loadRecords = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
     try {
       const response = await api.get('/api/dashboard/leave');
+      if (!response.data?.success) throw new Error(response.data?.message || 'Could not load your leave history.');
       setRecords(response.data.records || []);
     } catch (error) {
-      setNotice({ type: 'error', message: error.response?.data?.message || 'Could not load your leave history.' });
+      setLoadError(error.response?.data?.message || error.message || 'Could not load your leave history.');
     } finally {
       setLoading(false);
     }
@@ -36,7 +41,7 @@ export default function LeaveApplications() {
     let cancelled = false;
     const timer = window.setTimeout(() => { if (!cancelled) loadRecords(); }, 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [loadRecords, user?.email]);
+  }, [loadRecords, user?.email, reloadKey]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -76,7 +81,7 @@ export default function LeaveApplications() {
 
         <section className="portal-panel leave-history-panel">
           <div className="panel-heading"><span className="panel-heading-icon"><i className="ph ph-clock-counter-clockwise" aria-hidden="true"></i></span><div><h2>Your requests</h2><p>Recent leave requests and absence notices</p></div></div>
-          {loading ? <div className="dashboard-loading"><i className="ph ph-spinner animate-spin"></i> Loading your history…</div> : records.length ? (
+          {loading ? <div className="dashboard-loading" role="status"><i className="ph ph-spinner animate-spin"></i> Loading your history…</div> : loadError ? <div className="alert alert-error" role="alert"><span>{loadError}</span><button type="button" className="btn-action" onClick={() => setReloadKey((key) => key + 1)}>Try again</button></div> : records.length ? (
             <div className="leave-record-list">{records.map((record, index) => (
             <article className="leave-record-card" key={`${record.timestamp}-${record.startDate}-${index}`}>
                 <div className="leave-record-icon"><i className={`ph ${record.type === 'Absence Notice' ? 'ph-info' : 'ph-calendar-x'}`} aria-hidden="true"></i></div>

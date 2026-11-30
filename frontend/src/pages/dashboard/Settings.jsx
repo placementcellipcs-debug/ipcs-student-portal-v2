@@ -13,13 +13,16 @@ export default function Settings() {
   const [passwordStatus, setPasswordStatus] = useState(null);
   const [savingPassword, setSavingPassword] = useState(false);
   const [appDownloads, setAppDownloads] = useState({ loading: true, error: '', files: { apk: null, exe: null }, newVersions: { apk: false, exe: false } });
+  const [downloadReloadKey, setDownloadReloadKey] = useState(0);
   const [selectedDownload, setSelectedDownload] = useState(null);
   const [startingDownload, setStartingDownload] = useState(false);
   const [downloadError, setDownloadError] = useState('');
 
   useEffect(() => {
     let cancelled = false;
-    const loadDownloads = () => api.get('/api/dashboard/app-downloads')
+    const loadDownloads = () => {
+      setAppDownloads((current) => ({ ...current, loading: !current.files?.apk && !current.files?.exe, error: '' }));
+      return api.get('/api/dashboard/app-downloads', { timeout: 30000 })
       .then((response) => {
         if (!cancelled && response.data?.success) {
           const files = response.data.downloads || { apk: null, exe: null };
@@ -34,15 +37,16 @@ export default function Settings() {
             } catch { /* The download remains available if browser storage is disabled. */ }
           }
           setAppDownloads({ loading: false, error: '', files, newVersions });
-        } else if (!cancelled) setAppDownloads({ loading: false, error: response.data?.message || 'App downloads could not be loaded.', files: { apk: null, exe: null }, newVersions: { apk: false, exe: false } });
+        } else if (!cancelled) setAppDownloads((current) => ({ ...current, loading: false, error: response.data?.message || 'App downloads could not be loaded.' }));
       })
       .catch((error) => {
-        if (!cancelled) setAppDownloads({ loading: false, error: error.response?.data?.message || 'App downloads could not be loaded from Google Drive.', files: { apk: null, exe: null }, newVersions: { apk: false, exe: false } });
+        if (!cancelled) setAppDownloads((current) => ({ ...current, loading: false, error: error.response?.data?.message || error.message || 'App downloads could not be loaded. Please retry.' }));
       });
+    };
     loadDownloads();
     const refreshTimer = window.setInterval(loadDownloads, 60_000);
     return () => { cancelled = true; window.clearInterval(refreshTimer); };
-  }, []);
+  }, [downloadReloadKey]);
 
   const updatePassword = async (event) => {
     event.preventDefault();
@@ -197,7 +201,7 @@ export default function Settings() {
               );
             })}
           </div>
-          {appDownloads.error && <p className="portal-note" role="status">{appDownloads.error} Check that the folder is shared with the portal’s Google service account.</p>}
+          {appDownloads.error && <div className="alert alert-error" role="alert"><span>{appDownloads.error}{appDownloads.files.apk || appDownloads.files.exe ? ' Previously loaded downloads are still shown.' : ''}</span><button type="button" className="btn-action" onClick={() => { setAppDownloads((current) => ({ ...current, loading: true, error: '' })); setDownloadReloadKey((key) => key + 1); }}>Try again</button></div>}
 
           <hr style={{ borderColor: 'rgba(255,255,255,0.1)', margin: '0 0 20px 0' }} />
 

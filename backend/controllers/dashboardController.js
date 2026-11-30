@@ -2,6 +2,7 @@ const DatabaseService = require('../services/dbService');
 const connectSheet = require('../config/db');
 const connectGoogleDrive = connectSheet.connectDrive;
 const axios = require('axios');
+const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { pipeline } = require('node:stream/promises');
@@ -98,6 +99,7 @@ const isEventPast = (dateValue, timeValue, now = new Date()) => {
 
 const getCol = (row, idx, fallback = "") => (row && row[idx] !== undefined && row[idx] !== null) ? row[idx].toString().trim() : fallback;
 const normalize = (value) => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const supportTicketId = (email, timestamp, details) => `IPCS-${crypto.createHash('sha256').update(`${normalize(email)}\u001f${String(timestamp || '').trim()}\u001f${String(details || '').trim()}`).digest('hex').slice(0, 8).toUpperCase()}`;
 const usesMysqlSupportIssues = () => isMysqlFeatureEnabled('MYSQL_SUPPORT_ISSUES_ENABLED');
 const usesMysqlStudentProfile = () => isMysqlFeatureEnabled('MYSQL_STUDENT_PROFILE_ENABLED');
 const usesMysqlStudentDrives = () => isMysqlFeatureEnabled('MYSQL_STUDENT_DRIVES_ENABLED');
@@ -306,7 +308,7 @@ const getDashboardData = async (req, res) => {
             } else if (!branchMatches(evData[i][2] || 'All', actualBranch)) {
                 continue;
             }
-            events.push({ date: evData[i][0] || "TBA", branch: evData[i][2] || "All", type: evData[i][3] || "GENERAL", title: evData[i][4] || "Event", description: evData[i][5] || "", time: evData[i][6] || "", location: evData[i][7] || "", posterLink: evData[i][8] || "", id: evData[i][9] || `DRK-${1000 + i}` });
+            events.push({ date: evData[i][0] || "TBA", branch: evData[i][2] || "All", course: getEventCourse(evData, evData[i]), type: evData[i][3] || "GENERAL", title: evData[i][4] || "Event", description: evData[i][5] || "", time: evData[i][6] || "", location: evData[i][7] || "", posterLink: evData[i][8] || "", id: evData[i][9] || `DRK-${1000 + i}` });
         }
 
         // Process Drive RSVPs
@@ -345,24 +347,42 @@ const getDashboardData = async (req, res) => {
                 if (/^present$/i.test(status)) stats.attended++;
                 attendanceHistory.push({ timestamp: request.markedAt, rating: 0, dateStr, status, mode: 'Online', notes: request.notes });
                 if (isSameDay(dateStr, now)) hasMarkedToday = true;
+            } else if (/pending|review/i.test(status)) {
+                attendanceHistory.push({ timestamp: request.markedAt, rating: 0, dateStr: request.sessionDate || request.markedAt, status: 'Pending TPO Review', mode: 'Online', notes: request.notes });
             }
         }
+        const pendingOnlineAttendanceCount = [...onlineRequestsBySession.values()].filter(request => /pending|review/i.test(request.status)).length;
         
+        const upcomingTalentinoSessions = [];
         for (let i = 1; i < schedData.length; i++) {
             const scheduleBranch = readArraySheetField(schedData[i], scheduleHeaders, ['conducted in', 'branch', 'sitting branch'], 2);
             if (branchMatches(scheduleBranch, actualBranch)) {
-                stats.totalConducted++;
                 const sessionDate = readArraySheetField(schedData[i], scheduleHeaders, ['date of talentino', 'date', 'session date'], 0);
+                const sessionTime = readArraySheetField(schedData[i], scheduleHeaders, ['time', 'session time', 'time of the event'], -1);
                 const attendanceMode = readArraySheetField(schedData[i], scheduleHeaders, ['attendance mode', 'session mode', 'delivery mode', 'mode'], -1).toLowerCase();
                 const sessionStatus = readArraySheetField(schedData[i], scheduleHeaders, ['status', 'session status'], -1).toLowerCase();
                 const sessionId = readArraySheetField(schedData[i], scheduleHeaders, ['session id', 'event id', 'event reference'], -1);
+                const inactiveSession = /cancel|delete|reject|inactive|closed/.test(sessionStatus);
+                const sessionTitle = readArraySheetField(schedData[i], scheduleHeaders, ['session title', 'title', 'topic'], -1) || 'Talentino Session';
+                if (!inactiveSession && parseDateKey(sessionDate) && isEventPast(sessionDate, sessionTime, now)) stats.totalConducted++;
+                if (!inactiveSession && parseDateKey(sessionDate) && !isEventPast(sessionDate, sessionTime, now)) {
+                    upcomingTalentinoSessions.push({
+                        sessionId: sessionId || `TAL-${i}`,
+                        title: sessionTitle,
+                        date: sessionDate,
+                        time: sessionTime,
+                        mode: /online/.test(attendanceMode) ? 'Online' : 'Offline',
+                        branch: scheduleBranch,
+                        status: onlineRequestsBySession.get(sessionId)?.status || '',
+                    });
+                }
                 if (isSameDay(sessionDate, now) && !/online/.test(attendanceMode)) isScheduledToday = true;
-                if (isSameDay(sessionDate, now) && /online/.test(attendanceMode) && sessionId && !/cancel|delete|reject/.test(sessionStatus)) {
+                if (isSameDay(sessionDate, now) && /online/.test(attendanceMode) && sessionId && !inactiveSession) {
                     onlineSessions.push({
                         sessionId,
-                        title: readArraySheetField(schedData[i], scheduleHeaders, ['session title', 'title', 'topic'], -1) || 'Talentino Online Session',
+                        title: sessionTitle === 'Talentino Session' ? 'Talentino Online Session' : sessionTitle,
                         date: sessionDate,
-                        time: readArraySheetField(schedData[i], scheduleHeaders, ['time', 'session time', 'time of the event'], -1),
+                        time: sessionTime,
                         location: readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'meeting link', 'venue'], -1),
                         description: readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1),
                         branch: scheduleBranch,
@@ -382,7 +402,7 @@ const getDashboardData = async (req, res) => {
             }
         }
         attendanceHistory.reverse();
-        stats.onLeave = Math.max(0, stats.totalConducted - stats.attended);
+        stats.onLeave = Math.max(0, stats.totalConducted - stats.attended - pendingOnlineAttendanceCount);
 
         // Process Job Vacancies
         let vacancies = mysqlJobData?.vacancies || [];
@@ -429,7 +449,7 @@ const getDashboardData = async (req, res) => {
             }
         }
 
-        return res.status(200).json({ success: true, userInfo, stats, appliedJobs, events, attendanceHistory, isScheduledToday, hasMarkedToday, onlineSessions, vacancies, vacancyAccess, tpoInfo, driveRSVPs });
+        return res.status(200).json({ success: true, userInfo, stats, appliedJobs, events, attendanceHistory, isScheduledToday, hasMarkedToday, onlineSessions, upcomingTalentinoSessions, pendingOnlineAttendanceCount, vacancies, vacancyAccess, tpoInfo, driveRSVPs });
     } catch (error) { 
         return res.status(500).json({ success: false, message: "Server Error fetching dashboard." }); 
     }
@@ -1047,7 +1067,7 @@ const submitIssue = async (req, res) => {
                 location: req.body?.location || 'Student Portal',
                 requestId: req.portalAuditRequestId,
             });
-            return res.status(200).json({ success: true, message: result.message });
+            return res.status(200).json({ success: true, message: result.message, ticketId: result.ticketId });
         } catch (error) {
             console.error('MySQL support issue submission failed:', error.message);
             return res.status(error.status || 503).json({
@@ -1065,10 +1085,41 @@ const submitIssue = async (req, res) => {
         const { issueDetails, location } = req.body;
         if (!String(issueDetails || '').trim()) return res.status(400).json({ success: false, message: 'Describe the issue before submitting.' });
         const timestamp = formatDateTimeIndia();
-        await DatabaseService.appendRowRaw("Issues!A:K", [ timestamp, student.name, student.phone || "N/A", student.rollNo || "N/A", student.email, student.branch || "N/A", student.course || "N/A", String(location || 'Student Portal').slice(0, 120), String(issueDetails).trim().slice(0, 2000), "Pending", "" ]);
-        return res.status(200).json({ success: true, message: "Issue reported successfully!" });
+        const details = String(issueDetails).trim().slice(0, 2000);
+        await DatabaseService.appendRowRaw("Issues!A:K", [ timestamp, student.name, student.phone || "N/A", student.rollNo || "N/A", student.email, student.branch || "N/A", student.course || "N/A", String(location || 'Student Portal').slice(0, 120), details, "Pending", "" ]);
+        return res.status(200).json({ success: true, message: "Issue reported successfully!", ticketId: supportTicketId(email, timestamp, details) });
     } catch (error) { 
         return res.status(500).json({ success: false, message: "Failed to submit issue." }); 
+    }
+};
+
+const getStudentSupportIssues = async (req, res) => {
+    const email = normalize(req.user?.email);
+    if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+    if (usesMysqlSupportIssues()) {
+        try {
+            const issues = await mysqlSupportIssueService.getStudentIssues(email);
+            return res.status(200).json({ success: true, issues });
+        } catch (error) {
+            return res.status(error.status || 503).json({ success: false, code: error.code || 'SUPPORT_ISSUES_UNAVAILABLE', message: error.status ? error.message : 'Your support history is temporarily unavailable.' });
+        }
+    }
+    try {
+        const rows = await DatabaseService.getSheetData('Issues!A:K', undefined, 30);
+        const issues = rows.slice(1).flatMap(row => {
+            if (normalize(row[4]) !== email) return [];
+            return [{
+                ticketId: supportTicketId(email, row[0], row[8]),
+                reportedAt: String(row[0] || ''),
+                details: String(row[8] || ''),
+                status: String(row[9] || 'Pending'),
+                remarks: String(row[10] || ''),
+            }];
+        }).reverse().slice(0, 100);
+        return res.status(200).json({ success: true, issues });
+    } catch (error) {
+        console.error('Student support history could not be loaded:', error.message);
+        return res.status(503).json({ success: false, message: 'Your support history is temporarily unavailable.' });
     }
 };
 
@@ -1165,4 +1216,4 @@ const submitDriveResponse = async (req, res) => {
     }
 };
 
-module.exports = { getDashboardData, getVacancyData, getDriveAlerts, getAppDownloads, createAppDownloadLink, streamAppDownload, markAttendance, applyForJob, updateProfile, uploadDocument, updatePassword, submitIssue, submitDriveResponse };
+module.exports = { getDashboardData, getVacancyData, getDriveAlerts, getAppDownloads, createAppDownloadLink, streamAppDownload, markAttendance, applyForJob, updateProfile, uploadDocument, updatePassword, submitIssue, getStudentSupportIssues, submitDriveResponse };

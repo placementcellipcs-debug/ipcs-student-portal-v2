@@ -181,7 +181,7 @@ async function getStudentDriveData({ email, connection: suppliedConnection = nul
         );
         const driveRSVPs = registrations.map(row => ({ driveId: eventView({ id: '', metadata: row.metadata }).eventId, status: text(row.status) }));
         return {
-            events: drives.map(event => ({ date: event.date, branch: event.branch, type: event.type,
+            events: drives.map(event => ({ date: event.date, branch: event.branch, course: event.course, type: event.type,
                 title: event.title, description: event.description, time: event.time, location: event.location,
                 posterLink: event.posterLink, id: event.eventId })),
             driveRSVPs,
@@ -202,7 +202,7 @@ async function getDriveAlerts({ email, connection: suppliedConnection = null, no
              WHERE dr.student_id = ? ORDER BY dr.registered_at DESC`, [student.student_id],
         );
         return {
-            drives: drives.map(event => ({ date: event.date, branch: event.branch, type: event.type,
+            drives: drives.map(event => ({ date: event.date, branch: event.branch, course: event.course, type: event.type,
                 title: event.title, description: event.description, time: event.time, location: event.location,
                 posterLink: event.posterLink, id: event.eventId })),
             driveRSVPs: registrations.map(row => ({ driveId: eventView({ id: '', metadata: row.metadata }).eventId, status: text(row.status) })),

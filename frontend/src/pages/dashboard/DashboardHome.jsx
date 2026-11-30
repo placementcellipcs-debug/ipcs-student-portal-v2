@@ -20,9 +20,10 @@ const showDate = (event) => {
 const indiaDateKey = (date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);
 
 export default function DashboardHome() {
-  const { user, dashboardData } = useOutletContext();
+  const { user, dashboardData, dashboardDataLoading, dashboardDataError, retryDashboardData } = useOutletContext();
   const [clockNow, setClockNow] = useState(() => new Date());
-  const [gamepalStats, setGamepalStats] = useState(null);
+  const [gamepalState, setGamepalState] = useState({ loading: true, error: '', stats: null });
+  const [gamepalReloadKey, setGamepalReloadKey] = useState(0);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(new Date()), 10_000);
@@ -50,6 +51,8 @@ export default function DashboardHome() {
   const activeVacancyCount = Array.isArray(dashboardData?.vacancies)
     ? dashboardData.vacancies.filter((vacancy) => !isEventPast(vacancy.lastDate, undefined, clockNow)).length
     : 0;
+  const upcomingSessions = (dashboardData?.upcomingTalentinoSessions || dashboardData?.onlineSessions || []).slice(0, 3);
+  const pendingAttendanceCount = dashboardData?.pendingOnlineAttendanceCount ?? (dashboardData?.onlineSessions || []).filter((session) => /pending/i.test(String(session.status || ''))).length;
 
   let workoutPlanned = 3;
   let workoutCompleted = 0;
@@ -67,21 +70,23 @@ export default function DashboardHome() {
   useEffect(() => {
     if (!user?.email) return undefined;
     let cancelled = false;
-    api.post('/api/gamepal/dashboard', {})
+    setGamepalState((current) => ({ ...current, loading: true, error: '' }));
+    api.post('/api/gamepal/dashboard', {}, { timeout: 30000 })
       .then((response) => {
-        if (!cancelled && response.data.success) setGamepalStats(response.data.stats);
+        if (!response.data?.success) throw new Error(response.data?.message || 'GamePal progress could not be loaded.');
+        if (!cancelled) setGamepalState({ loading: false, error: '', stats: response.data.stats || null });
       })
-      .catch(() => {
-        if (!cancelled) setGamepalStats(null);
+      .catch((error) => {
+        if (!cancelled) setGamepalState({ loading: false, error: error.response?.data?.message || error.message || 'GamePal progress could not be loaded.', stats: null });
       });
     return () => { cancelled = true; };
-  }, [user?.email]);
+  }, [user?.email, gamepalReloadKey]);
 
   const statCards = [
-    { label: 'Sessions attended', value: attended, icon: 'ph-check-circle', color: '#10b981' },
-    { label: 'Jobs applied', value: stats.applied || 0, icon: 'ph-briefcase', color: '#38bdf8' },
-    { label: 'Interviews', value: stats.interviews || 0, icon: 'ph-calendar-check', color: '#f59e0b' },
-    { label: 'Offers received', value: stats.offers || 0, icon: 'ph-certificate', color: '#a855f7' },
+    { label: 'Sessions attended', value: dashboardData ? attended : null, icon: 'ph-check-circle', color: '#10b981' },
+    { label: 'Jobs applied', value: dashboardData ? stats.applied || 0 : null, icon: 'ph-briefcase', color: '#38bdf8' },
+    { label: 'Interviews', value: dashboardData ? stats.interviews || 0 : null, icon: 'ph-calendar-check', color: '#f59e0b' },
+    { label: 'Offers received', value: dashboardData ? stats.offers || 0 : null, icon: 'ph-certificate', color: '#a855f7' },
   ];
 
   return (
@@ -101,12 +106,19 @@ export default function DashboardHome() {
         </div>
       </section>
 
+      {dashboardDataError && (
+        <div className="dashboard-data-alert" role="alert">
+          <span><i className="ph ph-warning-circle" aria-hidden="true"></i> {dashboardData ? 'Some dashboard information could not be refreshed.' : dashboardDataError}</span>
+          <button type="button" className="text-action" onClick={retryDashboardData}>Try again</button>
+        </div>
+      )}
+
       <Link className="dashboard-vacancy-card" to="/dashboard/vacancies">
         <span className="dashboard-vacancy-icon"><i className="ph-fill ph-briefcase"></i></span>
         <span className="dashboard-vacancy-copy">
           <strong>Latest placement openings</strong>
           <small>{vacancyAccess
-            ? dashboardData ? `${activeVacancyCount} active openings matched to your course` : 'Explore active openings matched to your course'
+            ? dashboardData ? `${activeVacancyCount} active openings matched to your course` : dashboardDataError ? 'Opening information is temporarily unavailable. Try again.' : 'Explore active openings matched to your course'
             : 'Check your opening access or contact the placement team'}</small>
         </span>
         <span className="dashboard-vacancy-action">View openings <i className="ph ph-arrow-right"></i></span>
@@ -131,8 +143,10 @@ export default function DashboardHome() {
             <div className="panel-heading-main"><span className="panel-heading-icon"><i className="ph ph-calendar-star"></i></span><div><h2>Upcoming events</h2><p>Drives, classes, and IPCS events</p></div></div>
             <Link className="panel-link compact-panel-link" to="/dashboard/events">All events <i className="ph ph-arrow-right"></i></Link>
           </div>
-          {!dashboardData ? (
+          {dashboardDataLoading && !dashboardData ? (
             <div className="dashboard-loading"><i className="ph ph-spinner animate-spin"></i> Loading events…</div>
+          ) : dashboardDataError && !dashboardData ? (
+            <div className="empty-panel-message" role="alert"><i className="ph ph-warning-circle"></i><strong>Events couldn’t load</strong><span>{dashboardDataError}</span><button type="button" className="text-action" onClick={retryDashboardData}>Try again</button></div>
           ) : upcomingEvents.length ? (
             <div className="upcoming-event-list">
               {upcomingEvents.map((event, index) => (
@@ -147,23 +161,47 @@ export default function DashboardHome() {
         </section>
       </div>
 
+      <section className="portal-panel upcoming-sessions-panel">
+        <div className="panel-heading panel-heading-with-link">
+          <div className="panel-heading-main"><span className="panel-heading-icon"><i className="ph ph-video-camera"></i></span><div><h2>Talentino sessions</h2><p>Sessions scheduled for your branch</p></div></div>
+          <Link className="panel-link compact-panel-link" to="/dashboard/talentino">Attendance <i className="ph ph-arrow-right"></i></Link>
+        </div>
+        {!dashboardData && dashboardDataLoading ? (
+          <div className="dashboard-loading"><i className="ph ph-spinner animate-spin"></i> Loading sessions…</div>
+        ) : upcomingSessions.length ? (
+          <div className="upcoming-event-list">
+            {upcomingSessions.map((session) => (
+              <Link className="upcoming-event-row" to="/dashboard/talentino" key={session.sessionId || `${session.title}-${session.date}`}>
+                <span className="upcoming-event-date">{formatPortalDate(session.date) || 'Date to be announced'}</span>
+                <span className="upcoming-event-copy"><strong>{session.title || 'Talentino session'}</strong><small>{session.mode || 'Online'}{session.time ? ` · ${session.time}` : ''}{session.status ? ` · ${session.status}` : ''}</small></span>
+                <i className="ph ph-caret-right" aria-hidden="true"></i>
+              </Link>
+            ))}
+          </div>
+        ) : dashboardDataError && !dashboardData ? (
+          <div className="empty-panel-message" role="alert"><i className="ph ph-warning-circle"></i><strong>Sessions couldn’t load</strong><span>{dashboardDataError}</span><button type="button" className="text-action" onClick={retryDashboardData}>Try again</button></div>
+        ) : (
+          <div className="empty-panel-message"><i className="ph ph-calendar-blank"></i><strong>No upcoming sessions</strong><span>{pendingAttendanceCount ? `${pendingAttendanceCount} online check-in${pendingAttendanceCount === 1 ? '' : 's'} awaiting review.` : 'Your branch sessions will appear here when scheduled.'}</span></div>
+        )}
+      </section>
+
       <section className="portal-panel placement-progress-panel">
         <div className="panel-heading"><span className="panel-heading-icon"><i className="ph ph-trend-up"></i></span><div><h2>Placement progress</h2><p>Your application activity at a glance</p></div></div>
         <div className="dashboard-progress-stat-grid" aria-label="Student summary">
           {statCards.map((item) => (
             <article className="dashboard-progress-stat" key={item.label}>
               <span className="dashboard-stat-icon" style={{ color: item.color, background: `${item.color}1a` }}><i className={`ph-fill ${item.icon}`}></i></span>
-              <div><strong><Counter target={Number(item.value) || 0} /></strong><span>{item.label}</span></div>
+              <div><strong>{item.value === null ? '—' : <Counter target={Number(item.value) || 0} />}</strong><span>{item.label}</span></div>
             </article>
           ))}
         </div>
         <div className="placement-progress-list">
-          <div><span>Applications</span><strong>{stats.applied || 0}</strong></div>
-          <div className="placement-progress-track"><span style={{ width: `${stats.applied ? 100 : 0}%` }}></span></div>
-          <div><span>Interviews</span><strong>{stats.interviews || 0}</strong></div>
-          <div className="placement-progress-track interview-track"><span style={{ width: `${stats.applied ? Math.min(100, Math.round(((stats.interviews || 0) / stats.applied) * 100)) : 0}%` }}></span></div>
-          <div><span>Offers</span><strong>{stats.offers || 0}</strong></div>
-          <div className="placement-progress-track offer-track"><span style={{ width: `${stats.applied ? Math.min(100, Math.round(((stats.offers || 0) / stats.applied) * 100)) : 0}%` }}></span></div>
+          <div><span>Applications</span><strong>{dashboardData ? stats.applied || 0 : '—'}</strong></div>
+          <div className="placement-progress-track"><span style={{ width: `${dashboardData && stats.applied ? 100 : 0}%` }}></span></div>
+          <div><span>Interviews</span><strong>{dashboardData ? stats.interviews || 0 : '—'}</strong></div>
+          <div className="placement-progress-track interview-track"><span style={{ width: `${dashboardData && stats.applied ? Math.min(100, Math.round(((stats.interviews || 0) / stats.applied) * 100)) : 0}%` }}></span></div>
+          <div><span>Offers</span><strong>{dashboardData ? stats.offers || 0 : '—'}</strong></div>
+          <div className="placement-progress-track offer-track"><span style={{ width: `${dashboardData && stats.applied ? Math.min(100, Math.round(((stats.offers || 0) / stats.applied) * 100)) : 0}%` }}></span></div>
         </div>
         <Link className="panel-link" to="/dashboard/status">View application history <i className="ph ph-arrow-right"></i></Link>
       </section>
@@ -180,10 +218,11 @@ export default function DashboardHome() {
           <span className="dashboard-gamepal-brain"><i className="ph-fill ph-brain"></i><b>+1</b></span>
         </div>
         <div className="dashboard-gamepal-summary">
-          <div><span>Brain score</span><strong>{gamepalStats ? Number(gamepalStats.overallScore) || 0 : '—'}</strong></div>
-          <div><span>Day streak</span><strong>{gamepalStats ? Number(gamepalStats.currentStreak) || 0 : '—'} <small>days</small></strong></div>
+          <div><span>Brain score</span><strong>{gamepalState.loading || gamepalState.error ? '—' : Number(gamepalState.stats?.overallScore) || 0}</strong></div>
+          <div><span>Day streak</span><strong>{gamepalState.loading || gamepalState.error ? '—' : Number(gamepalState.stats?.currentStreak) || 0} <small>days</small></strong></div>
           <div className="dashboard-gamepal-today"><span>Today’s warm-up</span><strong>{workoutCompleted}<small> / {workoutPlanned} rounds</small></strong><span className="dashboard-gamepal-progress"><i style={{ width: `${Math.min(100, Math.round((workoutCompleted / workoutPlanned) * 100))}%` }}></i></span></div>
         </div>
+        {gamepalState.error && <div className="dashboard-gamepal-error" role="alert"><span>GamePal progress is temporarily unavailable.</span><button type="button" onClick={() => { setGamepalState((current) => ({ ...current, loading: true, error: '' })); setGamepalReloadKey((key) => key + 1); }}>Try again</button></div>}
       </section>
     </div>
   );

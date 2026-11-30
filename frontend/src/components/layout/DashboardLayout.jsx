@@ -76,6 +76,9 @@ export default function DashboardLayout() {
   const [accent, setAccent] = useState(() => readLocalValue('talentino_student_accent', 'cyan'));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [dashboardData, setDashboardData] = useState(null);
+  const [dashboardDataLoading, setDashboardDataLoading] = useState(() => Boolean(user?.email));
+  const [dashboardDataError, setDashboardDataError] = useState('');
+  const [dashboardReloadKey, setDashboardReloadKey] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [isAppInstalled, setIsAppInstalled] = useState(() => (
@@ -94,6 +97,10 @@ export default function DashboardLayout() {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   );
   const isNativeApp = Capacitor.isNativePlatform();
+  const apiHost = (() => {
+    try { return new URL(api.defaults.baseURL || window.location.origin).host; } catch { return 'unavailable'; }
+  })();
+  const apiEnvironment = apiHost.includes('onrender.com') ? 'Test API' : apiHost.includes('ipcstalenzo.com') ? 'Production API' : 'Local API';
 
   const readNotificationsKey = `talentino_read_notifications_${user?.email || 'student'}`;
   const [readNotifications, setReadNotifications] = useState(() => {
@@ -182,9 +189,11 @@ export default function DashboardLayout() {
           course: user.course,
           joiningDate: user.joiningDate,
         });
-        if (cancelled || !response.data.success) return;
+        if (cancelled) return;
+        if (!response.data.success) throw new Error(response.data?.message || 'Student dashboard data could not be loaded.');
 
         setDashboardData(response.data);
+        setDashboardDataError('');
         if (response.data.userInfo) {
           const latestLocalUser = readLocalValue('talentino_student_user', user);
           const mergedUser = { ...latestLocalUser, ...response.data.userInfo };
@@ -201,7 +210,11 @@ export default function DashboardLayout() {
           }
         }
       } catch (error) {
+        if (cancelled) return;
         console.error('Could not refresh student dashboard:', error);
+        setDashboardDataError(error.response?.data?.message || error.message || 'Student dashboard data could not be loaded.');
+      } finally {
+        if (!cancelled) setDashboardDataLoading(false);
       }
     };
 
@@ -217,7 +230,13 @@ export default function DashboardLayout() {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [user, user?.email, user?.branch, user?.course, user?.joiningDate]);
+  }, [user, user?.email, user?.branch, user?.course, user?.joiningDate, dashboardReloadKey]);
+
+  const retryDashboardData = () => {
+    setDashboardDataLoading(true);
+    setDashboardDataError('');
+    setDashboardReloadKey((key) => key + 1);
+  };
 
   const notifications = useMemo(() => {
     const applicationUpdates = (dashboardData?.appliedJobs || []).map((job) => {
@@ -438,6 +457,9 @@ export default function DashboardLayout() {
           <img src={ipcsGlobalLogo} alt="IPCS Global" className="header-logo-img" />
         </div>
         <div className="header-right">
+          <span className={`api-environment-badge ${apiEnvironment === 'Test API' ? 'testing' : ''}`} title={`Connected API: ${apiHost}`} aria-label={`Connected to ${apiEnvironment} at ${apiHost}`}>
+            <i className="ph ph-cloud-check" aria-hidden="true"></i>{apiEnvironment}
+          </span>
           <button className="header-icon-btn" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={toggleTheme}>
             <i className={`ph ${theme === 'dark' ? 'ph-moon' : 'ph-sun'}`}></i>
           </button>
@@ -501,7 +523,7 @@ export default function DashboardLayout() {
               <span>Back to dashboard</span>
             </Link>
           )}
-          <Outlet context={{ user, setUser, theme, toggleTheme, accent, setAccent, dashboardData, canInstallApp: Boolean(installPrompt), installApp, isAppInstalled, isIOS }} />
+          <Outlet context={{ user, setUser, theme, toggleTheme, accent, setAccent, dashboardData, dashboardDataLoading, dashboardDataError, retryDashboardData, canInstallApp: Boolean(installPrompt), installApp, isAppInstalled, isIOS }} />
         </div>
       </main>
 

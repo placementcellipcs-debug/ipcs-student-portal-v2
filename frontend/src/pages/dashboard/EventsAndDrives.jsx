@@ -65,17 +65,16 @@ export default function EventsAndDrives() {
           resume: user.resume || "N/A", status: status, tpoBranch: user.branch 
         });
         
-        if(res.data.success) { 
-          setRsvpStatus({ type: 'success', message: `Status updated to: ${status}` }); 
-          setData(prev => ({ 
-            ...prev, 
-            driveRSVPs: [...(prev.driveRSVPs || []), { driveId: currentDriveId, status: status }] 
-          })); 
-          setTimeout(() => { setEventModal(null); setRsvpStatus(null); }, 2000); 
-        }
+        if (!res.data?.success) throw new Error(res.data?.message || 'The event response could not be saved.');
+        setRsvpStatus({ type: 'success', message: `Your response is saved as “${status}”.` });
+        setData(prev => ({
+          ...prev,
+          driveRSVPs: [...(prev.driveRSVPs || []).filter((rsvp) => String(rsvp.driveId) !== String(currentDriveId)), { driveId: currentDriveId, status }],
+        }));
+        setTimeout(() => { setEventModal(null); setRsvpStatus(null); }, 2000);
     } catch(error) {
       console.error('Event RSVP failed:', error);
-      setRsvpStatus({ type: 'error', message: 'Failed to record response.' }); 
+      setRsvpStatus({ type: 'error', message: error.response?.data?.message || error.message || 'Failed to record your response. Please try again.' });
     }
   };
 
@@ -176,9 +175,9 @@ export default function EventsAndDrives() {
                                 else if (evType.includes('train')) typeColor = '#10b981';
                                 
                                 return (
-                                    <div key={i} className="cal-event-pill" style={{ background: `${typeColor}22`, border: `1px solid ${typeColor}66`, color: typeColor }} onClick={() => {setEventModal(ev); setRsvpStatus(null);}}>
+                                    <button type="button" key={ev.id || `${ev.title}-${i}`} className="cal-event-pill" aria-label={`${ev.title || ev.Title}, ${formatPortalDate(ev.date) || 'date to be announced'}`} style={{ background: `${typeColor}22`, border: `1px solid ${typeColor}66`, color: typeColor }} onClick={() => {setEventModal(ev); setRsvpStatus(null);}}>
                                         <div className="pill-dot" style={{ background: typeColor }}></div>{ev.title || ev.Title}
-                                    </div>
+                                    </button>
                                 )
                             })}
                           </div>
@@ -220,6 +219,7 @@ export default function EventsAndDrives() {
                       <div><strong style={{ display:'block', color: 'var(--text-muted)', fontSize: '0.75rem', textTransform:'uppercase', marginBottom: '4px' }}>Date</strong><span style={{ color: '#fff', fontWeight: 700, fontSize: '1rem' }}>{formatPortalDate(eventModal.date || eventModal['Date of the Event']) || 'TBA'}</span></div>
                       <div><strong style={{ display:'block', color: 'var(--text-muted)', fontSize: '0.75rem', textTransform:'uppercase', marginBottom: '4px' }}>Time</strong><span style={{ color: '#fff', fontWeight: 700, fontSize: '1rem' }}>{formatPortalTime(eventModal.time || eventModal['Time of the Event']) || 'TBA'}</span></div>
                       <div style={{ gridColumn: '1 / -1' }}><strong style={{ display:'block', color: 'var(--text-muted)', fontSize: '0.75rem', textTransform:'uppercase', marginBottom: '4px' }}>Location</strong><span style={{ color: '#38bdf8', fontWeight: 700, fontSize: '1rem' }}>{eventModal.location || eventModal['Event Hapening in'] || 'TBA'}</span></div>
+                      <div style={{ gridColumn: '1 / -1' }}><strong style={{ display:'block', color: 'var(--text-muted)', fontSize: '0.75rem', textTransform:'uppercase', marginBottom: '4px' }}>Audience</strong><span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: '1rem' }}>{(/placement\s*drive/i.test(String(eventModal.type || eventModal.Event || '')) ? eventModal.course : eventModal.branch) || 'Your eligible course or branch'}</span></div>
                   </div>
                   
                   {(eventModal.description || eventModal.Description) && (
@@ -258,15 +258,15 @@ export default function EventsAndDrives() {
                       if (eType.includes('drive') || eType.includes('placement')) {
                           return (
                               <div style={{ display: 'flex', gap: '15px' }}>
-                                  <button className="btn-cancel" style={{ flex: 1, padding: '1.2rem', fontSize: '1rem', border: '1px solid #ef4444', color: '#ef4444', background: 'rgba(239, 68, 68, 0.1)' }} onClick={() => handleEventRSVP('Not Interested')}><i className="ph-bold ph-x-circle"></i> Decline</button>
-                                  <button className="btn-action" style={{ flex: 2, background: '#10b981', padding: '1.2rem', fontSize: '1rem' }} onClick={() => handleEventRSVP('Registered')}><i className="ph-bold ph-check-circle"></i> Secure RSVP Slot</button>
+                                  <button type="button" className="btn-cancel" disabled={rsvpStatus?.type === 'info'} style={{ flex: 1, padding: '1.2rem', fontSize: '1rem', border: '1px solid #ef4444', color: '#ef4444', background: 'rgba(239, 68, 68, 0.1)' }} onClick={() => handleEventRSVP('Not Interested')}><i className="ph-bold ph-x-circle" aria-hidden="true"></i> Decline</button>
+                                  <button type="button" className="btn-action" disabled={rsvpStatus?.type === 'info'} style={{ flex: 2, background: '#10b981', padding: '1.2rem', fontSize: '1rem' }} onClick={() => handleEventRSVP('Registered')}><i className="ph-bold ph-check-circle" aria-hidden="true"></i> Secure RSVP Slot</button>
                               </div>
                           );
                       }
                       return null; 
                   })()}
                   
-                  {rsvpStatus && <div className={`alert alert-${rsvpStatus.type}`} style={{marginTop: '20px'}}>{rsvpStatus.message}</div>}
+                  {rsvpStatus && <div className={`alert alert-${rsvpStatus.type}`} role={rsvpStatus.type === 'error' ? 'alert' : 'status'} style={{marginTop: '20px'}}>{rsvpStatus.message}</div>}
               </div>
            </div>
         </div>

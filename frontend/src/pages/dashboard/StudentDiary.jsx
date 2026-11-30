@@ -12,17 +12,22 @@ export default function StudentDiary() {
   const { user } = useOutletContext();
   const [diary, setDiary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [gps, setGps] = useState(null);
   const [gpsMessage, setGpsMessage] = useState('Capture your location at the branch to mark attendance.');
   const [status, setStatus] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const loadDiary = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
     try {
       const response = await api.get('/api/dashboard/student-diary');
       if (!response.data.success) throw new Error(response.data.message || 'Unable to load your diary.');
       setDiary(response.data);
     } catch (error) {
+      setLoadError(error.response?.data?.message || error.message || 'Unable to load your diary.');
       setStatus({ type: 'error', message: error.response?.data?.message || error.message || 'Unable to load your diary.' });
     } finally {
       setLoading(false);
@@ -39,7 +44,7 @@ export default function StudentDiary() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [loadDiary, user?.email]);
+  }, [loadDiary, user?.email, reloadKey]);
 
   const captureLocation = () => {
     setStatus(null);
@@ -81,6 +86,7 @@ export default function StudentDiary() {
   const syllabus = diary?.syllabus || { progress: 0, entries: [] };
 
   if (loading) return <div className="diary-loading"><i className="ph ph-spinner animate-spin" aria-hidden="true"></i><span>Loading your student diary…</span></div>;
+  if (!diary && loadError) return <section className="portal-panel materials-state error" role="alert"><i className="ph ph-warning-circle" aria-hidden="true"></i><strong>Your student diary couldn’t load</strong><span>{loadError}</span><button type="button" className="btn-action" onClick={() => setReloadKey((key) => key + 1)}>Try again</button></section>;
 
   return (
     <div className="student-diary-page animate-fade-in">
@@ -93,7 +99,7 @@ export default function StudentDiary() {
         <span className="diary-heading-icon"><i className="ph ph-notebook" aria-hidden="true"></i></span>
       </header>
 
-      {status && <div className={`diary-notice ${status.type}`} role="status">{status.message}</div>}
+      {status && <div className={`diary-notice ${status.type}`} role={status.type === 'error' ? 'alert' : 'status'}>{status.message}</div>}
 
       <section className="diary-student-card portal-panel" aria-label="Student details">
         <div className="diary-student-avatar"><i className="ph-fill ph-student" aria-hidden="true"></i></div>

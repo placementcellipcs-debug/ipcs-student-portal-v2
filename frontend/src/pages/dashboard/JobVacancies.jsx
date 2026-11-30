@@ -56,7 +56,7 @@ export default function JobVacancies() {
   const fetchData = useCallback(async () => {
     if (!user || !user.email) return null;
     try {
-      const res = await api.get('/api/dashboard/vacancies');
+      const res = await api.get('/api/dashboard/vacancies', { timeout: 30000 });
       if (res.data.success) {
         setVacancies(res.data.vacancies || []);
         setAppliedJobs(res.data.appliedJobs || []);
@@ -69,31 +69,17 @@ export default function JobVacancies() {
       console.error('Failed to load vacancies:', err);
       setLoadError(err.response?.data?.message || 'Job openings could not be loaded. Please try again.');
       return null;
+    } finally {
+      setLoading(false);
     }
   }, [user]);
 
   useEffect(() => {
     if (!user?.email) return undefined;
-
     let cancelled = false;
-    api.get('/api/dashboard/vacancies')
-      .then((res) => {
-        if (!res.data.success) throw new Error(res.data?.message || 'Job openings could not be loaded. Please try again.');
-        if (!cancelled && res.data.success) {
-          setVacancies(res.data.vacancies || []);
-          setAppliedJobs(res.data.appliedJobs || []);
-        }
-      })
-      .catch((error) => {
-        console.error('Failed to load vacancies:', error);
-        if (!cancelled) setLoadError(error.response?.data?.message || error.message || 'Job openings could not be loaded. Please try again.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => { cancelled = true; };
-  }, [user?.email, reloadKey]);
+    const timer = window.setTimeout(() => { if (!cancelled) void fetchData(); }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [fetchData, reloadKey, user?.email]);
 
   const openApplyConfirm = () => {
     if (requiresExperience(jobModal) && studentIsFresher) {
@@ -229,10 +215,12 @@ export default function JobVacancies() {
              </div>
            </div>
 
-            {loading ? (
+            {loading && vacancies.length === 0 ? (
               <div className="vacancy-empty-state" role="status"><span><i className="ph ph-spinner animate-spin"></i></span><h2>Loading job openings</h2><p>Checking for roles available to your course…</p></div>
-            ) : loadError ? (
+            ) : loadError && vacancies.length === 0 ? (
               <div className="vacancy-empty-state" role="alert"><span><i className="ph ph-warning-circle"></i></span><h2>Job openings didn’t load</h2><p>{loadError}</p><button type="button" className="btn-action" onClick={retryLoad}>Try again</button></div>
+            ) : loadError ? (
+              <div className="alert alert-error" role="alert" style={{ margin: '1rem 0' }}><span>{loadError}</span><button type="button" className="btn-action" onClick={retryLoad}>Retry</button></div>
             ) : vacancies.length === 0 ? (
              <div className="vacancy-empty-state"><span><i className="ph ph-briefcase"></i></span><h2>No openings yet</h2><p>New roles matched to your course will appear here.</p></div>
            ) : visibleVacancies.length === 0 ? (
@@ -255,6 +243,7 @@ export default function JobVacancies() {
                              <div className="vacancy-title-block"><h2>{vacancy.position}</h2><p>{vacancy.company}</p></div>
                            </div>
                            <div className="vacancy-chip-row"><span><i className="ph ph-map-pin"></i>{vacancy.location}</span><span><i className="ph ph-buildings"></i>{vacancy.modeOfWork}</span></div>
+                           <p className="vacancy-eligibility-note"><i className="ph ph-check-circle" aria-hidden="true"></i>{/^(all|all courses|all students)$/i.test(String(vacancy.course || '').trim()) ? `Open to all courses · your course: ${user.course || 'not set'}` : `Course match: ${vacancy.course || user.course || 'your student profile'}`}{requiresExperience(vacancy) && studentIsFresher ? ' · Prior experience required; your profile is marked fresher.' : ''}</p>
                            <dl className="vacancy-detail-grid">
                              <div><dt>Openings</dt><dd>{vacancy.openings}</dd></div>
                              <div><dt>Experience</dt><dd>{vacancy.experience}</dd></div>
@@ -302,6 +291,7 @@ export default function JobVacancies() {
             <div className="vacancy-modal-body">
               <dl className="vacancy-modal-meta">
                 <div><dt>Location</dt><dd>{jobModal.location}</dd></div>
+                <div><dt>Course match</dt><dd>{/^(all|all courses|all students)$/i.test(String(jobModal.course || '').trim()) ? `All courses (your course: ${user.course || 'not set'})` : jobModal.course || user.course || 'Course details pending'}</dd></div>
                 <div><dt>Work mode</dt><dd>{jobModal.modeOfWork}</dd></div>
                 <div><dt>Openings</dt><dd>{jobModal.openings}</dd></div>
                 <div><dt>Experience</dt><dd>{jobModal.experience}</dd></div>

@@ -59,7 +59,7 @@ async function submitStudentIssue({ email, details, location = 'Student Portal',
         [crypto.randomUUID(), student.user_id, id, text(requestId) || null, JSON.stringify({ location: issueLocation || null })],
       );
       if (ownsConnection) await connection.commit();
-      return { id, message: 'Issue reported successfully!' };
+      return { id, ticketId: `IPCS-${id.slice(-8).toUpperCase()}`, message: 'Issue reported successfully!' };
     } catch (error) {
       if (ownsConnection) await connection.rollback().catch(() => {});
       throw error;
@@ -68,4 +68,27 @@ async function submitStudentIssue({ email, details, location = 'Student Portal',
     }
 }
 
-module.exports = { SupportIssueError, submitStudentIssue };
+async function getStudentIssues(email) {
+    const normalizedEmail = normalizeEmail(email);
+    if (!normalizedEmail) throw new SupportIssueError(401, 'SESSION_REQUIRED', 'Please sign in again.');
+    const [rows] = await mysqlPool.query(
+        `SELECT si.id, si.details, si.status, si.remarks, si.reported_at_raw,
+                COALESCE(si.reported_at, si.created_at) AS sort_time
+         FROM support_issues si
+         LEFT JOIN student_profiles sp ON sp.id = si.student_id
+         LEFT JOIN users u ON u.id = sp.user_id
+         WHERE LOWER(TRIM(COALESCE(si.student_email, u.email, ''))) = ?
+         ORDER BY sort_time DESC, si.created_at DESC
+         LIMIT 100`,
+        [normalizedEmail],
+    );
+    return rows.map(row => ({
+        ticketId: `IPCS-${String(row.id).slice(-8).toUpperCase()}`,
+        details: text(row.details),
+        status: text(row.status) || 'Pending',
+        remarks: text(row.remarks),
+        reportedAt: text(row.reported_at_raw) || (row.sort_time ? formatDateTimeIndia(row.sort_time) : ''),
+    }));
+}
+
+module.exports = { SupportIssueError, submitStudentIssue, getStudentIssues };

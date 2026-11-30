@@ -1,70 +1,115 @@
-import { useState, useEffect, useRef } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
 import ModalPortal from '../../components/ui/ModalPortal';
+
+const getBookmarks = (email) => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`talenzo_material_bookmarks_${String(email || 'student').toLowerCase()}`) || '[]');
+    return new Set(Array.isArray(saved) ? saved.map(String) : []);
+  } catch { return new Set(); }
+};
+
+const getMaterialReportUrl = (material) => {
+  const details = `Study material link needs review: ${material.topic || 'Module'} — ${material.title || 'Untitled material'} (${material.id}). Please check the link in the Study_Materials sheet.`;
+  return `/dashboard/help?issue=${encodeURIComponent(details)}#request-help`;
+};
 
 export default function StudyMaterials() {
   const { user } = useOutletContext();
   const [materials, setMaterials] = useState([]);
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
-  
+  const [reloadKey, setReloadKey] = useState(0);
+  const [query, setQuery] = useState('');
+  const [topicFilter, setTopicFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [bookmarks, setBookmarks] = useState(() => getBookmarks(user?.email));
+
   // Modal States
   const [materialModal, setMaterialModal] = useState(null);
   const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
   const [isPdfLoading, setIsPdfLoading] = useState(false);
   const viewerRequestId = useRef(0);
+  const bookmarkOwnerRef = useRef(String(user?.email || '').toLowerCase());
+
+  const loadMaterials = useCallback(async () => {
+    setLoading(true);
+    setStatus(null);
+    try {
+      const response = await api.post('/api/dashboard/study-materials', {}, { timeout: 30000 });
+      if (!response.data?.success) throw new Error(response.data?.message || 'Study materials could not be loaded.');
+      setMaterials(response.data.materials || []);
+    } catch (error) {
+      setStatus({ type: 'error', message: error.response?.data?.message || error.message || 'Study materials could not be loaded. Please try again.' });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!user?.email) return undefined;
-
     let cancelled = false;
-    api.post('/api/dashboard/study-materials', {})
-      .then((res) => {
-        if (cancelled) return;
-        if (res.data.success) {
-          setMaterials(res.data.materials || []);
-          setStatus(null);
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setStatus({
-            type: 'error',
-            message: error.response?.data?.message || 'Access restricted or server error.'
-          });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const timer = window.setTimeout(() => { if (!cancelled) void loadMaterials(); }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [user?.email, loadMaterials, reloadKey]);
 
-    return () => { cancelled = true; };
-  }, [user?.email]);
+  useEffect(() => {
+    if (!user?.email) return;
+    const email = String(user.email).toLowerCase();
+    if (bookmarkOwnerRef.current !== email) {
+      bookmarkOwnerRef.current = email;
+      setBookmarks(getBookmarks(email));
+      return;
+    }
+    try {
+      localStorage.setItem(`talenzo_material_bookmarks_${email}`, JSON.stringify([...bookmarks]));
+    } catch { /* Bookmarks remain usable in this tab if storage is unavailable. */ }
+  }, [bookmarks, user?.email]);
 
-  const handleViewMaterial = async (mat) => {
-    if (!user || !user.email) return;
+  const topics = useMemo(() => [...new Set(materials.map((material) => String(material.topic || 'General').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [materials]);
+  const fileTypes = useMemo(() => [...new Set(materials.map((material) => String(material.fileType || 'File').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [materials]);
+  const visibleMaterials = useMemo(() => materials.filter((material) => {
+    const type = String(material.fileType || 'File').trim();
+    const topic = String(material.topic || 'General').trim();
+    const text = `${material.title || ''} ${topic} ${material.course || ''} ${type}`.toLocaleLowerCase();
+    return (!savedOnly || bookmarks.has(String(material.id)))
+      && (topicFilter === 'all' || topic === topicFilter)
+      && (typeFilter === 'all' || type.toLocaleLowerCase() === typeFilter.toLocaleLowerCase())
+      && text.includes(query.trim().toLocaleLowerCase());
+  }), [materials, savedOnly, bookmarks, topicFilter, typeFilter, query]);
+
+  const toggleBookmark = (materialId) => {
+    const key = String(materialId);
+    setBookmarks((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
+
+  const handleViewMaterial = async (material) => {
+    if (!user?.email) return;
     const requestId = viewerRequestId.current + 1;
     viewerRequestId.current = requestId;
-    setMaterialModal(mat);
+    setMaterialModal(material);
     setIsPdfLoading(true);
     setPdfBlobUrl(null);
-    
     try {
-        const res = await api.post('/api/dashboard/study-materials/stream', { materialId: mat.id });
-        
-        if (requestId !== viewerRequestId.current) return;
-        if (res.data.success && res.data.embedUrl && res.data.materialId === mat.id) {
-            setPdfBlobUrl(res.data.embedUrl);
-            setIsPdfLoading(false);
-        } else {
-            throw new Error(res.data.message || 'The server returned a different study material. Please refresh and try again.');
-        }
-    } catch (err) {
-        if (requestId !== viewerRequestId.current) return;
-        console.error('Failed to load study material:', err);
+      const response = await api.post('/api/dashboard/study-materials/stream', { materialId: material.id });
+      if (requestId !== viewerRequestId.current) return;
+      if (response.data.success && response.data.embedUrl && response.data.materialId === material.id) {
+        setPdfBlobUrl(response.data.embedUrl);
         setIsPdfLoading(false);
-        setMaterialModal({ ...mat, error: err.response?.data?.message || err.message || 'Failed to load document securely.' });
+      } else {
+        throw new Error(response.data.message || 'The server returned a different study material. Please refresh and try again.');
+      }
+    } catch (error) {
+      if (requestId !== viewerRequestId.current) return;
+      console.error('Failed to load study material:', error);
+      setIsPdfLoading(false);
+      setMaterialModal({ ...material, error: error.response?.data?.message || error.message || 'Failed to load document securely.' });
     }
   };
 
@@ -77,118 +122,73 @@ export default function StudyMaterials() {
 
   return (
     <div className="animate-fade-in">
-      <div style={{ marginBottom: '2.5rem' }}>
-        <h2 style={{ margin: '0 0 5px 0', fontSize: '2rem', fontWeight: 800, color: 'var(--text-main)' }}>Study Material</h2>
-        <p style={{ color: 'var(--text-muted)', fontSize: '1rem', margin: 0 }}>Secure, in-app presentations and notes tailored for your course.</p>
-      </div>
+      <header className="portal-page-heading" style={{ marginBottom: '1.5rem' }}>
+        <p className="eyebrow">Course learning</p>
+        <h1>Study Materials</h1>
+        <p>Course and module links come from the Study_Materials sheet. Search, save, and report a link for review.</p>
+      </header>
 
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: '4rem', color: 'var(--accent-cyan)' }}>
-          <i className="ph ph-spinner animate-spin" style={{ fontSize: '3rem' }}></i>
-        </div>
-      ) : status && status.type === 'error' ? (
-        <div className="alert alert-error" style={{ padding: '2rem', textAlign: 'center', maxWidth: '600px', margin: '2rem auto', borderRadius: '16px' }}>
-          <i className="ph-fill ph-lock-key" style={{ fontSize: '3rem', display: 'block', margin: '0 auto 15px auto', color: '#ef4444' }}></i>
-          <h3 style={{ margin: '0 0 10px 0' }}>Access Denied</h3>
-          {status.message}
-        </div>
-      ) : materials.length === 0 && !status ? (
-        <div style={{ textAlign: 'center', padding: '4rem 2rem', background: 'var(--card-bg)', border: '1px dashed var(--input-border)', borderRadius: '20px' }}>
-          <i className="ph-fill ph-books" style={{ fontSize: '3rem', color: 'var(--text-muted)', marginBottom: '15px' }}></i>
-          <div style={{ fontSize: '1.1rem', color: 'var(--text-muted)', fontWeight: 600 }}>No study materials uploaded for your course yet.</div>
-        </div>
+      <section className="materials-toolbar" aria-label="Study material filters">
+        <label className="materials-search"><span className="sr-only">Search materials</span><i className="ph ph-magnifying-glass" aria-hidden="true"></i><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, module, or course" /></label>
+        <label className="materials-filter"><span>Module</span><select value={topicFilter} onChange={(event) => setTopicFilter(event.target.value)}><option value="all">All modules</option>{topics.map((topic) => <option key={topic} value={topic}>{topic}</option>)}</select></label>
+        <label className="materials-filter"><span>File type</span><select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}><option value="all">All types</option>{fileTypes.map((type) => <option key={type} value={type.toLocaleLowerCase()}>{type}</option>)}</select></label>
+        <button type="button" className={`materials-saved-toggle ${savedOnly ? 'active' : ''}`} aria-pressed={savedOnly} onClick={() => setSavedOnly((value) => !value)}><i className={savedOnly ? 'ph-fill ph-bookmark-simple' : 'ph ph-bookmark-simple'} aria-hidden="true"></i> Saved ({bookmarks.size})</button>
+      </section>
+
+      {loading && materials.length === 0 ? (
+        <div className="materials-state" role="status"><i className="ph ph-spinner animate-spin" aria-hidden="true"></i><strong>Loading study materials</strong><span>Finding files assigned to your course…</span></div>
+      ) : status?.type === 'error' && materials.length === 0 ? (
+        <div className="materials-state error" role="alert"><i className="ph ph-warning-circle" aria-hidden="true"></i><strong>Study materials couldn’t load</strong><span>{status.message}</span><button type="button" className="btn-action" onClick={() => setReloadKey((key) => key + 1)}>Try again</button></div>
+      ) : status?.type === 'error' ? (
+        <div className="alert alert-error" role="alert"><span>{status.message} Showing the materials already loaded.</span><button type="button" className="btn-action" onClick={() => setReloadKey((key) => key + 1)}>Retry</button></div>
+      ) : materials.length === 0 ? (
+        <div className="materials-state"><i className="ph ph-books" aria-hidden="true"></i><strong>No study materials uploaded for your course yet</strong><span>New module files will appear here when they are added to the Study_Materials sheet.</span></div>
+      ) : visibleMaterials.length === 0 ? (
+        <div className="materials-state"><i className="ph ph-magnifying-glass" aria-hidden="true"></i><strong>No matching materials</strong><span>{savedOnly ? 'No saved files match these filters yet.' : 'Try a different title, module, or file type.'}</span><button type="button" className="btn-cancel" onClick={() => { setQuery(''); setTopicFilter('all'); setTypeFilter('all'); setSavedOnly(false); }}>Clear filters</button></div>
       ) : (
-        <div className="resume-grid">
-          {materials.map((mat) => {
-            const isPdf = mat.fileType.toLowerCase().includes('pdf');
+        <div className="resume-grid materials-grid">
+          {visibleMaterials.map((material) => {
+            const fileType = String(material.fileType || 'File').trim();
+            const isPdf = fileType.toLowerCase().includes('pdf');
+            const isSaved = bookmarks.has(String(material.id));
             return (
-              <button type="button" key={mat.id} className="resume-card material-card" onClick={() => handleViewMaterial(mat)} disabled={mat.sourceConflict} aria-describedby={mat.sourceConflict ? `material-warning-${mat.id}` : undefined} style={mat.sourceConflict ? { opacity: 0.78, cursor: 'not-allowed', borderColor: 'rgba(251,191,36,.55)' } : undefined}>
-                <div className="resume-icon-box" style={{ background: isPdf ? 'rgba(239, 68, 68, 0.15)' : 'rgba(56, 189, 248, 0.15)', color: isPdf ? '#ef4444' : '#38bdf8' }}>
-                  <i className={`ph-fill ${isPdf ? 'ph-file-pdf' : 'ph-presentation'}`}></i>
+              <article key={material.id} className="resume-card material-card">
+                <div className="resume-icon-box" aria-hidden="true" style={{ background: isPdf ? 'rgba(239, 68, 68, 0.15)' : 'rgba(56, 189, 248, 0.15)', color: isPdf ? '#ef4444' : '#38bdf8' }}><i className={`ph-fill ${isPdf ? 'ph-file-pdf' : 'ph-presentation'}`}></i></div>
+                <div className="material-card-content">
+                  <div className="material-topic">{material.topic || 'General'}</div>
+                  <h2 title={material.title}>{material.title || 'Study material'}</h2>
+                  <div className="material-meta"><span>{fileType}</span>{material.course && <span>{material.course}</span>}</div>
+                  {material.sourceConflict && <p className="material-source-warning" id={`material-warning-${material.id}`}><i className="ph-fill ph-warning-circle" aria-hidden="true"></i> This file is assigned to more than one module and needs IPCS review.</p>}
                 </div>
-                <div style={{ flex: 1, overflow: 'hidden' }}>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--accent-cyan)', fontWeight: 800, textTransform: 'uppercase', marginBottom: '4px', letterSpacing: '1px' }}>
-                    {mat.topic}
-                  </div>
-                  <h3 style={{ margin: '0 0 6px 0', fontSize: '1.15rem', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {mat.title}
-                  </h3>
-                  <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontWeight: 600 }}>
-                    Format: {mat.fileType}
-                  </span>
-                  {mat.sourceConflict && (
-                    <span id={`material-warning-${mat.id}`} style={{ display: 'block', marginTop: '8px', color: '#fbbf24', fontSize: '0.78rem', fontWeight: 700, lineHeight: 1.4 }}>
-                      <i className="ph-fill ph-warning-circle" aria-hidden="true" /> This file is also assigned to another module. Please ask IPCS to review the Study_Materials link.
-                    </span>
-                  )}
+                <div className="material-card-actions">
+                  <button type="button" className="btn-action" onClick={() => handleViewMaterial(material)} disabled={material.sourceConflict} aria-describedby={material.sourceConflict ? `material-warning-${material.id}` : undefined}>{material.sourceConflict ? 'Review needed' : 'Open material'}</button>
+                  <button type="button" className="btn-cancel material-bookmark" aria-label={`${isSaved ? 'Remove saved bookmark for' : 'Save'} ${material.title || 'study material'}`} aria-pressed={isSaved} onClick={() => toggleBookmark(material.id)}><i className={isSaved ? 'ph-fill ph-bookmark-simple' : 'ph ph-bookmark-simple'} aria-hidden="true"></i>{isSaved ? 'Saved' : 'Save'}</button>
+                  <Link className="material-report-link" to={getMaterialReportUrl(material)}>Report broken link</Link>
                 </div>
-                <span className="btn-action" style={{ padding: '0.6rem 1.2rem', fontSize: '0.85rem', borderRadius: '8px' }}>{mat.sourceConflict ? 'Link review needed' : 'View'}</span>
-              </button>
+              </article>
             );
           })}
         </div>
       )}
 
-      {/* SECURE MATERIAL VIEWER MODAL */}
       {materialModal && (
         <ModalPortal>
-        <div className="report-modal-overlay">
-          <div 
-            className="material-viewer-card"
-            onContextMenu={(e) => e.preventDefault()}
-            style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
-          >
-            {/* Modal Header */}
-            <div style={{ padding: '16px 24px', background: 'var(--card-bg)', borderBottom: '1px solid var(--card-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ overflow: 'hidden', paddingRight: '20px' }}>
-                <div style={{ fontSize: '0.75rem', color: 'var(--accent-cyan)', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '2px' }}>
-                  {materialModal.topic}
-                </div>
-                <h3 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {materialModal.title}
-                </h3>
+          <div className="report-modal-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeMaterialModal(); }}>
+            <section className="material-viewer-card" role="dialog" aria-modal="true" aria-labelledby="material-viewer-title" onContextMenu={(event) => event.preventDefault()} style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}>
+              <header className="material-viewer-header">
+                <div><div className="material-topic">{materialModal.topic}</div><h2 id="material-viewer-title">{materialModal.title}</h2></div>
+                <button type="button" className="btn-cancel" aria-label="Close study material" onClick={closeMaterialModal}><i className="ph-bold ph-x" aria-hidden="true"></i></button>
+              </header>
+              <div className="material-iframe-container">
+                {materialModal.sourceConflict && !materialModal.error && <div className="alert alert-warning" role="status">This file is assigned to more than one module. If it does not match this topic, please report the link to IPCS.</div>}
+                {isPdfLoading && <div className="material-viewer-state" role="status"><i className="ph ph-spinner animate-spin" aria-hidden="true"></i><span>Opening material securely…</span></div>}
+                {materialModal.error && <div className="material-viewer-error" role="alert"><i className="ph ph-warning-circle" aria-hidden="true"></i><p>{materialModal.error}</p><Link className="btn-action" to={getMaterialReportUrl(materialModal)} onClick={closeMaterialModal}>Report this link</Link></div>}
+                {pdfBlobUrl && !isPdfLoading && <iframe key={`${materialModal.id}:${pdfBlobUrl}`} src={pdfBlobUrl} title={materialModal.title || 'Study material'} allowFullScreen />}
               </div>
-              <button className="btn-cancel" style={{ padding: '0.5rem', borderRadius: '50%', width: '40px', height: '40px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={closeMaterialModal}>
-                <i className="ph-bold ph-x" style={{ fontSize: '1.2rem' }}></i>
-              </button>
-            </div>
-
-            {/* Modal Body / Iframe */}
-            <div className="material-iframe-container">
-              {materialModal.sourceConflict && !materialModal.error && (
-                <div className="alert alert-error" role="status" style={{ margin: '14px', position: 'relative', zIndex: 20, padding: '1rem', borderRadius: '12px' }}>
-                  <i className="ph-fill ph-warning-circle" aria-hidden="true" style={{ marginRight: '8px' }} />
-                  This source file is assigned to multiple modules. If the slides do not match this topic, IPCS needs to correct its Study_Materials link.
-                </div>
-              )}
-              {isPdfLoading && (
-                <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', textAlign: 'center', color: 'var(--accent-cyan)', zIndex: 20 }}>
-                  <i className="ph ph-spinner animate-spin" style={{ fontSize: '3rem', marginBottom: '15px' }}></i>
-                  <div style={{ fontWeight: 700, letterSpacing: '1px' }}>Establishing Secure Connection...</div>
-                </div>
-              )}
-
-              {materialModal.error && (
-                <div className="alert alert-error" style={{ margin: '20px', position: 'relative', zIndex: 20, padding: '1.5rem', borderRadius: '12px' }}>
-                  <i className="ph-fill ph-warning-circle" style={{ fontSize: '2rem', display: 'block', marginBottom: '10px' }}></i>
-                  {materialModal.error}
-                </div>
-              )}
-
-              {pdfBlobUrl && !isPdfLoading && (
-                <iframe
-                  key={`${materialModal.id}:${pdfBlobUrl}`}
-                  src={pdfBlobUrl}
-                  title={materialModal.title}
-                  style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', border: 'none', zIndex: 1, backgroundColor: '#ffffff' }}
-                  allowFullScreen={true}
-                ></iframe>
-              )}
-            </div>
+            </section>
           </div>
-        </div>
         </ModalPortal>
-      )} 
+      )}
     </div>
   );
 }

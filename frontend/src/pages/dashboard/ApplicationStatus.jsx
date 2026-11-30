@@ -22,6 +22,7 @@ export default function ApplicationStatus() {
   const [loading, setLoading] = useState(() => Boolean(user?.email));
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('All');
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!user?.email) return undefined;
@@ -29,7 +30,7 @@ export default function ApplicationStatus() {
     Promise.resolve().then(() => {
       if (!cancelled) { setLoading(true); setError(''); }
     });
-    api.post('/api/dashboard/data', {})
+    api.post('/api/dashboard/data', {}, { timeout: 30000 })
       .then((res) => {
         if (cancelled) return;
         if (!res.data.success) throw new Error(res.data.message || 'Could not load your applications.');
@@ -40,7 +41,7 @@ export default function ApplicationStatus() {
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [user?.email]);
+  }, [user?.email, reloadKey]);
 
   const counts = useMemo(() => appliedJobs.reduce((total, job) => {
     total[getStatusGroup(getJobValue(job, ['status', 'Status'], 'Applied'))] += 1;
@@ -75,12 +76,12 @@ export default function ApplicationStatus() {
       <section className="job-tracker-panel">
         <div className="job-tracker-panel-heading">
           <div><p className="eyebrow">Application pipeline</p><h2>Your applications</h2></div>
-          <span className="job-tracker-total">{appliedJobs.length} total</span>
+          <span className="job-tracker-total">{loading || error ? '— total' : `${appliedJobs.length} total`}</span>
         </div>
         <div className="job-tracker-tabs" role="tablist" aria-label="Filter applications">
           {tabs.map((tab) => (
             <button type="button" role="tab" aria-selected={filter === tab.key} className={filter === tab.key ? 'active' : ''} key={tab.key} onClick={() => setFilter(tab.key)}>
-              {tab.label}<span>{tab.count}</span>
+              {tab.label}<span>{loading || error ? '—' : tab.count}</span>
             </button>
           ))}
         </div>
@@ -88,7 +89,7 @@ export default function ApplicationStatus() {
         {loading ? (
           <div className="job-tracker-empty"><i className="ph ph-spinner animate-spin"></i><p>Loading your application history…</p></div>
         ) : error ? (
-          <div className="job-tracker-empty error"><i className="ph ph-warning-circle"></i><p>{error}</p></div>
+          <div className="job-tracker-empty error" role="alert"><i className="ph ph-warning-circle"></i><p>{error}</p><button type="button" className="btn-action" onClick={() => { setLoading(true); setReloadKey((key) => key + 1); }}>Try again</button></div>
         ) : visibleJobs.length === 0 ? (
           <div className="job-tracker-empty"><i className="ph ph-briefcase"></i><h3>{appliedJobs.length ? 'No applications in this stage' : 'Your next opportunity starts here'}</h3><p>{appliedJobs.length ? 'Choose another status to see more of your applications.' : 'When you apply to an IPCS opening, its progress will appear here.'}</p></div>
         ) : (

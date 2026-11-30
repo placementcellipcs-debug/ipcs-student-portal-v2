@@ -24,11 +24,10 @@ export default function TalentinoAttendance() {
     try {
       const res = await api.post('/api/dashboard/data', { 
         email: user.email, branch: user.branch, course: user.course, joiningDate: user.joiningDate 
-      });
-      if (res.data.success) {
-        setData(res.data);
-        setLoadError('');
-      }
+      }, { timeout: 30000 });
+      if (!res.data.success) throw new Error(res.data?.message || 'Talentino attendance could not be loaded.');
+      setData(res.data);
+      setLoadError('');
     } catch (error) {
       console.error("Dashboard fetch error:", error);
       setLoadError(error.response?.data?.message || 'Talentino attendance could not be loaded. Please try again.');
@@ -39,28 +38,10 @@ export default function TalentinoAttendance() {
 
   useEffect(() => {
     if (!user?.email) return undefined;
-
     let cancelled = false;
-    api.post('/api/dashboard/data', {
-      email: user.email, branch: user.branch, course: user.course, joiningDate: user.joiningDate
-    })
-      .then((res) => {
-        if (!res.data.success) throw new Error(res.data?.message || 'Talentino attendance could not be loaded.');
-        if (!cancelled) {
-          setData(res.data);
-          setLoadError('');
-        }
-      })
-      .catch((error) => {
-        console.error('Dashboard fetch error:', error);
-        if (!cancelled) setLoadError(error.response?.data?.message || error.message || 'Talentino attendance could not be loaded. Please try again.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => { cancelled = true; };
-  }, [user?.email, user?.branch, user?.course, user?.joiningDate, reloadKey]);
+    const timer = window.setTimeout(() => { if (!cancelled) void fetchDashboardData(); }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [fetchDashboardData, reloadKey, user?.email]);
 
   const retryLoad = () => {
     setLoading(true);
@@ -162,10 +143,10 @@ export default function TalentinoAttendance() {
         
         <div className="tilt-card" style={{ padding: '2rem', border: '1px solid rgba(245, 158, 11, 0.2)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.9rem', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase', marginBottom: '15px' }}>
-            <i className="ph-fill ph-coffee" style={{ color: '#f59e0b', fontSize: '1.4rem' }}></i> On Leave
+            <i className="ph-fill ph-coffee" style={{ color: '#f59e0b', fontSize: '1.4rem' }}></i> Not marked present
           </div>
           <div className="t-stat-num">{onLeave}</div>
-          <div style={{ fontSize: '0.85rem', color: '#64748b', fontWeight: 600 }}>Total missed or approved leaves</div>
+          <div style={{ fontSize: '0.85rem', color: '#64748b', fontWeight: 600 }}>Past sessions without a present record or pending review</div>
         </div>
       </div>
 
@@ -181,12 +162,12 @@ export default function TalentinoAttendance() {
             const badgeColor = status === 'present' ? '#10b981' : status === 'absent' ? '#f87171' : status === 'pending' ? '#fbbf24' : '#2dd4bf';
             return <article key={session.sessionId} style={{ padding: '16px', borderRadius: '14px', background: 'rgba(15,23,42,.72)', border: '1px solid var(--card-border)' }}>
               <strong style={{ color: '#fff', display: 'block', fontSize: '1rem' }}>{session.title}</strong>
-              <span style={{ display: 'block', marginTop: '7px', color: '#94a3b8', fontSize: '.84rem' }}>{formatPortalDate(session.date, session.date)}{session.time ? ` · ${formatPortalTime(session.time, session.time)}` : ''}</span>
+              <span style={{ display: 'block', marginTop: '7px', color: '#94a3b8', fontSize: '.84rem' }}>{formatPortalDate(session.date)}{session.time ? ` · ${formatPortalTime(session.time)}` : ''}</span>
               {session.description && <p style={{ margin: '9px 0 0', color: '#cbd5e1', fontSize: '.82rem', lineHeight: 1.5 }}>{session.description}</p>}
               {session.location && <div style={{ marginTop: '8px', fontSize: '.82rem' }}>{/^https:\/\//i.test(session.location)
                 ? <a href={session.location} target="_blank" rel="noreferrer" style={{ color: '#7dd3fc', fontWeight: 700 }}>Open online meeting</a>
                 : <span style={{ color: '#94a3b8' }}>{session.location}</span>}</div>}
-              <span style={{ display: 'inline-flex', marginTop: '12px', padding: '5px 9px', borderRadius: '99px', color: badgeColor, background: `${badgeColor}20`, fontSize: '.72rem', fontWeight: 800, textTransform: 'uppercase' }}>{session.status || 'Ready to check in'}</span>
+              <span style={{ display: 'inline-flex', marginTop: '12px', padding: '5px 9px', borderRadius: '99px', color: badgeColor, background: `${badgeColor}20`, fontSize: '.72rem', fontWeight: 800, textTransform: 'uppercase' }}>{status === 'pending' ? 'Pending TPO review' : session.status || 'Ready to check in'}</span>
               {!isReviewed && <button type="button" className="btn-action" disabled={Boolean(session.status) || Boolean(onlineSubmitting)} onClick={() => submitOnlineAttendance(session.sessionId)} style={{ display: 'block', width: '100%', marginTop: '13px', padding: '10px', background: '#0f9f95', color: '#fff', border: 0, borderRadius: '9px', fontWeight: 800, cursor: session.status ? 'default' : 'pointer', opacity: session.status ? .65 : 1 }}>
                 {onlineSubmitting === session.sessionId ? 'Submitting…' : session.status ? 'Awaiting TPO review' : 'Mark attendance for review'}
               </button>}
@@ -259,7 +240,7 @@ export default function TalentinoAttendance() {
       
       <div>
          {(data.attendanceHistory || []).length === 0 ? (
-           <div style={{ textAlign: 'center', color: '#64748b', padding: '3rem', background: 'var(--card-bg)', borderRadius: '20px', border: '1px dashed var(--input-border)', fontWeight: 600 }}>No encrypted audit logs found.</div>
+           <div style={{ textAlign: 'center', color: '#64748b', padding: '3rem', background: 'var(--card-bg)', borderRadius: '20px', border: '1px dashed var(--input-border)', fontWeight: 600 }}>No attendance activity yet. Online check-ins awaiting TPO review will appear here.</div>
          ) : (
            (data.attendanceHistory || []).map((hist, idx) => {
               const parsedDate = formatPortalDate(hist.dateStr) || 'Date unavailable';

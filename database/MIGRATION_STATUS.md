@@ -74,6 +74,14 @@ Hostinger has the database schema and imported data. Schema migrations 001–021
 
 **Production is not switched to MySQL yet.** Both local `.env` files now enable `MYSQL_SHEET_ARCHIVE_ENABLED=true` and `MYSQL_SHEETS_WRITE_DISABLED=true`. Student range calls and TPO row-object/direct Sheets API calls therefore use the imported MySQL archive locally, and any missed Google Sheets write path fails closed. The checked-in examples keep the feature off by default. Render/Vercel settings were not changed; production reads and writes may still use Google Sheets until the code and flags are deployed there.
 
+### Verification performed 29 November 2026
+
+- Student unit tests: 3 passed. Student MySQL connectivity, archive reads, archive append/update round-trip, and the registration/login/password-reset workflow passed. The auth workflow and temporary archive row were rolled back/removed.
+- TPO unit tests: 21 passed. TPO MySQL connectivity, archive reads, archive append/update/delete round-trip, and the asset-management workflow passed. The asset workflow covered register/detail reads, assignment, damage, edit, archive, transfer, approvals, inventory, and audit history; simulated writes were rolled back.
+- The TPO asset check exposed and verified a fix for a Hostinger collation mismatch in actor lookup.
+- Archive integrity after verification: 123 tabs, 513,981 manifest rows, and zero tabs where stored record counts disagree with manifest counts.
+- These are local-code and direct database checks. They do not mean the Render/Vercel production portal is deployed to MySQL or that every portal route has completed browser-based end-to-end testing.
+
 The compatibility path preserves each tab’s original headers and row numbers, records appended/updated/deleted row snapshots in `mysql_sheet_record_history`, and routes formatting requests without sending sheet API calls. It is a transition layer over the raw archive; it does not mean every feature has a dedicated normalized MySQL table. Google Drive remains the file store, with its authentication separated from the Sheets connection so MySQL mode does not require a Sheets login.
 
 ## Remaining steps

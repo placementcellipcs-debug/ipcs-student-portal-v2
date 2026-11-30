@@ -12,6 +12,9 @@ const mysqlPool = require(path.join(studentBackend, 'config/mysqlPool'));
 
 const studentEnv = dotenv.parse(fs.readFileSync(path.join(studentBackend, '.env')));
 const tpoEnv = dotenv.parse(fs.readFileSync(path.join(tpoBackend, '.env')));
+const requestedSpreadsheetIds = new Set(
+  String(process.env.MYSQL_SHEET_VERIFY_IDS || '').split(',').map(value => value.trim()).filter(Boolean),
+);
 const scopes = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
 const studentAuth = new google.auth.GoogleAuth({
   keyFile: path.join(studentBackend, 'google-credentials.json'),
@@ -34,10 +37,11 @@ const workbookSources = [
   ['TPO Portal', 'LEARNING_SPREADSHEET_ID', tpoEnv.LEARNING_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'OPERATIONS_SPREADSHEET_ID', tpoEnv.OPERATIONS_SPREADSHEET_ID, tpoAuth],
   ['TPO Portal', 'ACADEMIC_SPREADSHEET_ID', tpoEnv.ACADEMIC_SPREADSHEET_ID || '1mhTuK_3dXLKk1DcUCTA7KFWHiCKirwmYP6l7wMLYPlo', tpoAuth],
-  ['TPO Portal', 'DESIGN_SPREADSHEET_ID', tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
+  ['TPO Portal', 'DESIGN_SPREADSHEET_ID', process.env.MYSQL_SHEET_VERIFY_DESIGN_ID || tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
   ['TPO Portal', 'PORTAL_AUDIT_SPREADSHEET_ID', tpoEnv.PORTAL_AUDIT_SPREADSHEET_ID || '11FH7p5rYIc0EmKvT6fd0PIIoc2ns8Vj-EjksX1BLZ-w', tpoAuth],
   ['TPO Portal', 'ASSET_SPREADSHEET_ID', tpoEnv.ASSET_SPREADSHEET_ID, tpoAuth],
-].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim());
+].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim())
+  .filter(([, , spreadsheetId]) => !requestedSpreadsheetIds.size || requestedSpreadsheetIds.has(String(spreadsheetId)));
 
 function sourceKey(sources) {
   const setting = sources[0]?.setting || 'unknown_source';

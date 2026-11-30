@@ -15,6 +15,11 @@ const { hashPassword: hashTpoPassword, isPasswordHash: isScryptPasswordHash } = 
 
 const studentEnv = dotenv.parse(fs.readFileSync(path.join(studentBackend, '.env')));
 const tpoEnv = dotenv.parse(fs.readFileSync(path.join(tpoBackend, '.env')));
+// Optional one-time scope controls let an operator catch up only a reviewed
+// set of source workbooks without changing the normal full-import defaults.
+const requestedSpreadsheetIds = new Set(
+    String(process.env.MYSQL_SHEET_IMPORT_IDS || '').split(',').map(value => value.trim()).filter(Boolean),
+);
 const readOnlyScope = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
 const studentAuth = new google.auth.GoogleAuth({
     keyFile: path.join(studentBackend, 'google-credentials.json'),
@@ -40,10 +45,11 @@ const configuredWorkbooks = [
     // Design Studio keeps its own workbook in the TPO backend. Include it in
     // the one-time archive so its active tasks, uploads, categories, social
     // posts, activity, and settings can be reconciled before MySQL cutover.
-    ['TPO Portal', 'DESIGN_SPREADSHEET_ID', tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
+    ['TPO Portal', 'DESIGN_SPREADSHEET_ID', process.env.MYSQL_SHEET_IMPORT_DESIGN_ID || tpoEnv.DESIGN_SPREADSHEET_ID || '149BVIP9GDXjPx3QYWE_b_6Wt4-J4Slu0kfYWWubu8sI', tpoAuth],
     ['TPO Portal', 'PORTAL_AUDIT_SPREADSHEET_ID', tpoEnv.PORTAL_AUDIT_SPREADSHEET_ID || '11FH7p5rYIc0EmKvT6fd0PIIoc2ns8Vj-EjksX1BLZ-w', tpoAuth],
     ['TPO Portal', 'ASSET_SPREADSHEET_ID', tpoEnv.ASSET_SPREADSHEET_ID, tpoAuth],
-].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim());
+].filter(([, , spreadsheetId]) => String(spreadsheetId || '').trim())
+    .filter(([, , spreadsheetId]) => !requestedSpreadsheetIds.size || requestedSpreadsheetIds.has(String(spreadsheetId)));
 
 const batchSize = 250;
 const spreadsheetIds = configuredWorkbooks.map(([, , id]) => String(id));

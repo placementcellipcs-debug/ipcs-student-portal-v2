@@ -68,6 +68,7 @@ function normalizeWorkbookSources(value) {
 
 async function main() {
   const apply = process.argv.includes('--apply');
+  const discardOldProjections = process.argv.includes('--discard-old-projections');
   const confirmation = process.argv.find(arg => arg.startsWith('--confirm-database='))?.split('=')[1] || '';
   const pool = mysqlPool.getPool();
   let rebuildLockAcquired = false;
@@ -185,8 +186,19 @@ async function main() {
         throw error;
       }
     }
+    let oldProjectionBackupsRemoved = 0;
+    if (discardOldProjections) {
+      const [oldProjectionBackups] = await pool.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = DATABASE() AND table_name REGEXP '^sheet_.*_b[0-9a-f]{8}$'`,
+      );
+      for (const backup of oldProjectionBackups) await pool.query(`DROP TABLE ${quote(backup.table_name)}`);
+      oldProjectionBackupsRemoved = oldProjectionBackups.length;
+    }
     console.log(JSON.stringify({ status: 'complete', database: databaseName, tables: created.length,
-      rows: created.reduce((sum, entry) => sum + entry.rows, 0), replacedTablesBackedUp: true }, null, 2));
+      rows: created.reduce((sum, entry) => sum + entry.rows, 0),
+      replacedTablesBackedUp: !discardOldProjections,
+      oldProjectionBackupsRemoved }, null, 2));
   } finally {
     if (rebuildLockAcquired) {
       const databaseName = String(process.env.MYSQL_DATABASE || '').trim();

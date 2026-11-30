@@ -16,7 +16,17 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [status, setStatus] = useState(null);
+  const [status, setStatus] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const sessionReason = new URLSearchParams(window.location.search).get('session');
+    if (sessionReason !== 'expired' && sessionReason !== 'revoked') return null;
+    return {
+      type: 'info',
+      message: sessionReason === 'revoked'
+        ? 'Your account session was reset. Please sign in again.'
+        : 'Your sign-in expired. Please sign in again to continue.',
+    };
+  });
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -48,6 +58,19 @@ export default function Login() {
       return () => clearInterval(interval);
     }
   }, [liveUpdates.length]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sessionReason = params.get('session');
+    if (sessionReason === 'expired' || sessionReason === 'revoked') {
+      params.delete('session');
+      const remainingQuery = params.toString();
+      const nextUrl = window.location.pathname
+        + (remainingQuery ? '?' + remainingQuery : '')
+        + window.location.hash;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  }, []);
 
   const setSafeLocalStorage = (key, value) => {
     try {

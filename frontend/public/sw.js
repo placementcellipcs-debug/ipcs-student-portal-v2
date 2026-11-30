@@ -1,4 +1,4 @@
-const CACHE_NAME = 'talenzo-v3';
+const CACHE_NAME = 'talenzo-v4';
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icons/talenzo-brand-mark.png', '/icons/app-icon-192.png', '/icons/app-icon-512.png'];
 
 const cacheResponse = (event, request, response) => {

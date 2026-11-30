@@ -103,7 +103,16 @@ export default function DashboardLayout() {
   });
 
   useEffect(() => {
-    if (!user?.email) navigate('/', { replace: true });
+    let hasToken = false;
+    try {
+      hasToken = Boolean(localStorage.getItem('talentino_student_token'));
+    } catch { /* Route to sign-in when the browser cannot read the session. */ }
+    if (!user?.email || !hasToken) {
+      if (user?.email && !hasToken) {
+        try { localStorage.removeItem('talentino_student_user'); } catch { /* Continue to sign-in. */ }
+      }
+      navigate(user?.email && !hasToken ? '/?session=expired' : '/', { replace: true });
+    }
   }, [navigate, user?.email]);
 
   useEffect(() => {

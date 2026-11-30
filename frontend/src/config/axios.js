@@ -22,6 +22,15 @@ const api = axios.create({
   baseURL: API_BASE_URL,
 });
 
+let redirectingForAuthFailure = false;
+
+const clearStudentSession = () => {
+  try {
+    localStorage.removeItem('talentino_student_token');
+    localStorage.removeItem('talentino_student_user');
+  } catch { /* Continue to the sign-in page if browser storage is unavailable. */ }
+};
+
 // Request Interceptor: Attach Token
 api.interceptors.request.use(
   (config) => {
@@ -44,12 +53,17 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.data?.code === 'SESSION_REVOKED') {
-      try {
-        localStorage.removeItem('talentino_student_token');
-        localStorage.removeItem('talentino_student_user');
-      } catch { /* The API still rejects revoked sessions if browser storage is unavailable. */ }
-      if (typeof window !== 'undefined' && window.location.pathname.startsWith('/dashboard')) window.location.replace('/');
+    const code = error.response?.data?.code;
+    const sessionWasRejected = code === 'SESSION_REVOKED'
+      || code === 'INVALID_OR_EXPIRED_TOKEN'
+      || error.response?.status === 401;
+    if (sessionWasRejected && typeof window !== 'undefined' && window.location.pathname.startsWith('/dashboard')) {
+      clearStudentSession();
+      if (!redirectingForAuthFailure) {
+        redirectingForAuthFailure = true;
+        const reason = code === 'SESSION_REVOKED' ? 'revoked' : 'expired';
+        window.location.replace('/?session=' + reason);
+      }
     }
     return Promise.reject(error);
   }

@@ -37,6 +37,9 @@ export default function JobVacancies() {
   const { user } = useOutletContext();
   const [vacancies, setVacancies] = useState([]);
   const [appliedJobs, setAppliedJobs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   
   // Modal States
   const [jobModal, setJobModal] = useState(null);
@@ -57,11 +60,14 @@ export default function JobVacancies() {
       if (res.data.success) {
         setVacancies(res.data.vacancies || []);
         setAppliedJobs(res.data.appliedJobs || []);
+        setLoadError('');
         return res.data;
       }
+      setLoadError(res.data?.message || 'Job openings could not be loaded. Please try again.');
       return null;
     } catch (err) {
       console.error('Failed to load vacancies:', err);
+      setLoadError(err.response?.data?.message || 'Job openings could not be loaded. Please try again.');
       return null;
     }
   }, [user]);
@@ -72,15 +78,22 @@ export default function JobVacancies() {
     let cancelled = false;
     api.get('/api/dashboard/vacancies')
       .then((res) => {
+        if (!res.data.success) throw new Error(res.data?.message || 'Job openings could not be loaded. Please try again.');
         if (!cancelled && res.data.success) {
           setVacancies(res.data.vacancies || []);
           setAppliedJobs(res.data.appliedJobs || []);
         }
       })
-      .catch((error) => console.error('Failed to load vacancies:', error));
+      .catch((error) => {
+        console.error('Failed to load vacancies:', error);
+        if (!cancelled) setLoadError(error.response?.data?.message || error.message || 'Job openings could not be loaded. Please try again.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
     return () => { cancelled = true; };
-  }, [user]);
+  }, [user?.email, reloadKey]);
 
   const openApplyConfirm = () => {
     if (requiresExperience(jobModal) && studentIsFresher) {
@@ -94,6 +107,12 @@ export default function JobVacancies() {
       setShowConsent(true); 
       setActionStatus(null); 
     }
+  };
+
+  const retryLoad = () => {
+    setLoading(true);
+    setLoadError('');
+    setReloadKey((key) => key + 1);
   };
 
   const handleApply = async () => {
@@ -198,10 +217,10 @@ export default function JobVacancies() {
            <div className="vacancy-toolbar">
              <div className="vacancy-tabs" role="tablist" aria-label="Opening status">
                <button type="button" role="tab" aria-selected={activeTab === 'active'} className={activeTab === 'active' ? 'active' : ''} onClick={() => setActiveTab('active')}>
-                 <span>Active openings</span><strong>{activeVacancies.length}</strong>
+                  <span>Active openings</span><strong>{loading || loadError ? '—' : activeVacancies.length}</strong>
                </button>
                <button type="button" role="tab" aria-selected={activeTab === 'expired'} className={activeTab === 'expired' ? 'active' : ''} onClick={() => setActiveTab('expired')}>
-                 <span>Expired</span><strong>{expiredVacancies.length}</strong>
+                  <span>Expired</span><strong>{loading || loadError ? '—' : expiredVacancies.length}</strong>
                </button>
              </div>
              <div className="vacancy-toolbar-filters">
@@ -210,7 +229,11 @@ export default function JobVacancies() {
              </div>
            </div>
 
-           {vacancies.length === 0 ? (
+            {loading ? (
+              <div className="vacancy-empty-state" role="status"><span><i className="ph ph-spinner animate-spin"></i></span><h2>Loading job openings</h2><p>Checking for roles available to your course…</p></div>
+            ) : loadError ? (
+              <div className="vacancy-empty-state" role="alert"><span><i className="ph ph-warning-circle"></i></span><h2>Job openings didn’t load</h2><p>{loadError}</p><button type="button" className="btn-action" onClick={retryLoad}>Try again</button></div>
+            ) : vacancies.length === 0 ? (
              <div className="vacancy-empty-state"><span><i className="ph ph-briefcase"></i></span><h2>No openings yet</h2><p>New roles matched to your course will appear here.</p></div>
            ) : visibleVacancies.length === 0 ? (
              <div className="vacancy-empty-state"><span><i className="ph ph-magnifying-glass"></i></span><h2>{searchQuery ? 'No matching openings' : `No ${activeTab} openings`}</h2><p>{searchQuery ? 'Try a different title, company, or location.' : 'Choose the other tab to review openings in that status.'}</p></div>

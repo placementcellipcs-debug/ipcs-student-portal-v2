@@ -7,6 +7,8 @@ export default function TalentinoAttendance() {
   const { user } = useOutletContext();
   const [data, setData] = useState({ stats: {}, attendanceHistory: [], onlineSessions: [], isScheduledToday: false, hasMarkedToday: false });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Form States
   const [gpsCoords, setGpsCoords] = useState(null);
@@ -25,9 +27,11 @@ export default function TalentinoAttendance() {
       });
       if (res.data.success) {
         setData(res.data);
+        setLoadError('');
       }
     } catch (error) {
       console.error("Dashboard fetch error:", error);
+      setLoadError(error.response?.data?.message || 'Talentino attendance could not be loaded. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -41,17 +45,31 @@ export default function TalentinoAttendance() {
       email: user.email, branch: user.branch, course: user.course, joiningDate: user.joiningDate
     })
       .then((res) => {
-        if (!cancelled && res.data.success) setData(res.data);
+        if (!res.data.success) throw new Error(res.data?.message || 'Talentino attendance could not be loaded.');
+        if (!cancelled) {
+          setData(res.data);
+          setLoadError('');
+        }
       })
-      .catch((error) => console.error('Dashboard fetch error:', error))
+      .catch((error) => {
+        console.error('Dashboard fetch error:', error);
+        if (!cancelled) setLoadError(error.response?.data?.message || error.message || 'Talentino attendance could not be loaded. Please try again.');
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
 
     return () => { cancelled = true; };
-  }, [user]);
+  }, [user?.email, user?.branch, user?.course, user?.joiningDate, reloadKey]);
+
+  const retryLoad = () => {
+    setLoading(true);
+    setLoadError('');
+    setReloadKey((key) => key + 1);
+  };
 
   const captureGPS = () => {
+    if (loadError) return;
     if (!data.isScheduledToday || data.hasMarkedToday) return; 
     setLocStatus("Capturing Satellite Data...");
     
@@ -105,6 +123,7 @@ export default function TalentinoAttendance() {
   };
 
   if (loading) return <div style={{ textAlign: 'center', padding: '5rem', color: '#10b981' }}><i className="ph ph-spinner animate-spin" style={{ fontSize: '3rem' }}></i></div>;
+  if (loadError) return <section className="events-load-error"><span><i className="ph ph-calendar-x"></i></span><h2>Talentino didn’t load</h2><p>{loadError}</p><button className="btn-action" type="button" onClick={retryLoad}><i className="ph ph-arrow-clockwise"></i> Try again</button></section>;
 
   const totalConducted = data.stats?.totalConducted || 0;
   const attended = data.stats?.attended || 0;

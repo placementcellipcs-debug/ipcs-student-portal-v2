@@ -37,6 +37,7 @@ export default function JobVacancies() {
   const { user } = useOutletContext();
   const [vacancies, setVacancies] = useState([]);
   const [appliedJobs, setAppliedJobs] = useState([]);
+  const [vacancyAccess, setVacancyAccess] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -60,6 +61,7 @@ export default function JobVacancies() {
       if (res.data.success) {
         setVacancies(res.data.vacancies || []);
         setAppliedJobs(res.data.appliedJobs || []);
+        if (typeof res.data.vacancyAccess === 'boolean') setVacancyAccess(res.data.vacancyAccess);
         setLoadError('');
         return res.data;
       }
@@ -107,11 +109,12 @@ export default function JobVacancies() {
     applySubmissionRef.current = true;
     setActionStatus({ type: 'info', message: 'Submitting application...' });
     try {
-      const res = await api.post('/api/dashboard/apply', { 
-        email: user.email, jobId: jobModal.newsletterId, companyName: jobModal.company, 
-        name: user.name, phone: user.phone, rollNo: user.rollNo, course: user.course, 
-        branch: user.branch, qualification: user.qualification, resume: user.resume 
-      });
+      // The API derives the student identity and profile from the signed-in
+      // session. Send only the opening key, with a timeout so the form cannot
+      // remain stuck indefinitely if the test backend is cold or unreachable.
+      const res = await api.post('/api/dashboard/apply', {
+        jobId: jobModal.newsletterId,
+      }, { timeout: 30000 });
       if(res.data.success) { 
         setAppliedJobs((current) => current.some((job) => String(job.jobId) === String(jobModal.newsletterId))
           ? current
@@ -122,7 +125,7 @@ export default function JobVacancies() {
           setJobModal(null); setActionStatus(null); setShowConsent(false); setQ1(false); setQ2(false); setShowConfetti(false); 
         }, 2500); 
       } else { 
-        setActionStatus({ type: 'error', message: res.data.message }); 
+        setActionStatus({ type: 'error', message: res.data.message || 'The application could not be saved. Please try again.' });
       }
     } catch(err) {
       console.error('Failed to submit job application:', err);
@@ -176,6 +179,9 @@ export default function JobVacancies() {
   const modalJobExpired = jobModal ? isEventExpired(jobModal.lastDate) : false;
   const modalJobApplied = jobModal ? appliedJobs.some((job) => String(job.jobId) === String(jobModal.newsletterId)) : false;
   const modalOpeningId = displayOpeningId(jobModal?.newsletterId);
+  const profileExplicitlyBlocksVacancies = /^(no|false|0)$/i.test(String(user?.vacancyOpen || '').trim());
+  const accessRestricted = vacancyAccess === false
+    || (vacancyAccess === null && profileExplicitlyBlocksVacancies && !loading && !loadError);
   const closeJobModal = () => {
     setJobModal(null);
     setActionStatus(null);
@@ -192,11 +198,11 @@ export default function JobVacancies() {
         <div className="vacancies-hero-icon"><i className="ph-fill ph-briefcase"></i></div>
       </div>
       
-      {(!user.vacancyOpen || !/^(yes|true|1)$/i.test(user.vacancyOpen.toString().trim())) ? (
+      {accessRestricted ? (
          <div className="alert alert-error" style={{ margin: '2rem auto', maxWidth: '600px', padding: '2rem', borderRadius: '16px' }}>
              <i className="ph-fill ph-lock-key" style={{ fontSize: '3rem', display: 'block', marginBottom: '10px' }}></i> 
-             <h3>Access Restricted</h3>
-             <p>Your access to view Job Vacancies is currently restricted. Please contact your Placement Officer.</p>
+             <h3>Job access is not enabled</h3>
+             <p>Your student profile is not currently approved to view or apply for job openings. Contact your Placement Officer to review your access. Your existing applications remain available in Application Status.</p>
          </div>
        ) : (
          <>

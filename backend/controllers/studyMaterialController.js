@@ -38,10 +38,13 @@ const getSourceIdentity = (link) => {
     try {
         const url = new URL(String(link || '').trim());
         const host = url.hostname.toLowerCase();
-        const path = decodeURIComponent(url.pathname).replace(/\/+$/, '').toLowerCase();
+        const decodedPath = decodeURIComponent(url.pathname).replace(/\/+$/, '');
+        const path = decodedPath.toLowerCase();
 
         if (host === 'drive.google.com' || host === 'docs.google.com') {
-            const fileId = url.searchParams.get('id') || path.match(/\/(?:d|presentation\/d)\/([\w-]+)/)?.[1];
+            // Google Drive IDs are case-sensitive; normalize the path around
+            // the ID but preserve the ID itself when it comes from the path.
+            const fileId = url.searchParams.get('id') || decodedPath.match(/\/(?:d|presentation\/d)\/([\w-]+)/)?.[1];
             if (fileId) return `google:${fileId}`;
         }
 

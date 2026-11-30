@@ -1,12 +1,19 @@
-const CACHE_NAME = 'talenzo-v4';
+const CACHE_NAME = 'talenzo-v5';
 const APP_SHELL = ['/', '/manifest.webmanifest', '/icons/talenzo-brand-mark.png', '/icons/app-icon-192.png', '/icons/app-icon-512.png'];
 
 const cacheResponse = (event, request, response) => {
-  if (!response.ok || response.type !== 'basic') return;
+  if (!response.ok || response.type !== 'basic' || response.bodyUsed) return;
 
   // Clone before starting async cache work. The page may consume the original
   // response while caches.open() is pending.
-  const cachedResponse = response.clone();
+  let cachedResponse;
+  try {
+    cachedResponse = response.clone();
+  } catch {
+    // A response that the browser has already started consuming should still
+    // render normally; caching is optional and must not break the page.
+    return;
+  }
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) => cache.put(request, cachedResponse))

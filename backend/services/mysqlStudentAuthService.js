@@ -116,13 +116,14 @@ async function loginStudent({ email, password, connection: suppliedConnection = 
              FROM users u JOIN student_profiles sp ON sp.user_id = u.id
              LEFT JOIN courses c ON c.id = sp.course_id
              LEFT JOIN branches b ON b.id = sp.branch_id
-             WHERE u.normalized_email = ? AND u.role = 'student' LIMIT 1`,
+             WHERE u.normalized_email = ? AND u.role = 'student' LIMIT 2`,
             [normalizedEmail],
         );
         const row = rows[0];
         if (!row) throw new StudentAuthError(404, 'ACCOUNT_NOT_FOUND', 'No student account was found for this email. Contact IPCS support if you have already registered.');
-        if (normalized(row.user_status) === 'inactive' || normalized(row.student_status) === 'inactive') {
-            throw new StudentAuthError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is inactive. Contact IPCS support.');
+        if (rows.length > 1) throw new StudentAuthError(409, 'ACCOUNT_AMBIGUOUS', 'This student account needs staff review before sign-in. Contact IPCS support.');
+        if (normalized(row.user_status) !== 'active' || normalized(row.student_status) !== 'active') {
+            throw new StudentAuthError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is not active. Contact IPCS support.');
         }
         let passwordMatches = false;
         try { passwordMatches = await bcrypt.compare(String(password || ''), String(row.password_hash || '')); } catch { /* invalid legacy hash */ }
@@ -272,9 +273,13 @@ async function createPasswordReset({ email, tokenHash, expiresAt, connection: su
         const [users] = await connection.execute(
             `SELECT u.id, u.email, u.full_name FROM users u
              JOIN student_profiles sp ON sp.user_id = u.id
-             WHERE u.normalized_email = ? AND u.role = 'student' AND u.status = 'active' AND sp.status <> 'inactive'
-             LIMIT 1 FOR UPDATE`, [normalized(email)],
+             WHERE u.normalized_email = ? AND u.role = 'student' AND u.status = 'active' AND sp.status = 'active'
+             LIMIT 2 FOR UPDATE`, [normalized(email)],
         );
+        if (users.length > 1) {
+            if (ownsConnection) await connection.rollback();
+            return null;
+        }
         const user = users[0];
         if (!user) {
             if (ownsConnection) await connection.rollback();
@@ -313,13 +318,14 @@ async function completePasswordReset({ tokenHash, passwordHash, connection: supp
                     u.normalized_email, u.status AS user_status, sp.status AS student_status
              FROM student_password_reset_tokens t
              JOIN users u ON u.id = t.user_id AND u.role = 'student'
-             JOIN student_profiles sp ON sp.user_id = u.id
+             JOIN student_profiles sp ON sp.user_id = u.id AND sp.status = 'active'
+             AND u.status = 'active'
              WHERE t.token_hash = ? LIMIT 1 FOR UPDATE`, [tokenHash],
         );
         const token = tokens[0];
         const expired = !token || !token.expires_at || new Date(token.expires_at).getTime() <= Date.now();
         if (!token || token.token_status !== 'pending' || expired
-            || normalized(token.user_status) === 'inactive' || normalized(token.student_status) === 'inactive') {
+            || normalized(token.user_status) !== 'active' || normalized(token.student_status) !== 'active') {
             if (ownsConnection) await connection.rollback();
             return false;
         }

@@ -18,6 +18,9 @@ const mysqlLearningSourceService = require('../services/mysqlLearningSourceServi
 const mysqlStudentAuthService = require('../services/mysqlStudentAuthService');
 const { isMysqlFeatureEnabled } = require('../services/mysqlFeatureFlags');
 const { formatDateIndia, formatTimeIndia, formatDateTimeIndia, formatDateInputIndia } = require('../utils/portalDateTime');
+const { normalizeDriveId, getEventDriveIds, buildUniqueEventIdIndex } = require('../utils/driveId');
+const { branchMatches } = require('../utils/branchMatching');
+const { buildAttendanceIdentityIndex, matchAttendanceStudent, normalizeRoll } = require('../utils/attendanceIdentity');
 
 // Helpers
 function isSameDay(dateStr, now) {
@@ -193,13 +196,6 @@ const getStudentCourseAccess = async (course) => {
         return getCourseAccess(course, []);
     }
 };
-const normalizeBranch = (value) => normalize(value).replace(/\s+branch(?:\s+campus)?$/i, '').trim();
-const branchMatches = (assignedBranches, studentBranch) => {
-    const student = normalizeBranch(studentBranch);
-    if (!student) return false;
-    const branches = String(assignedBranches || '').split(/[,;|]/).map(normalizeBranch).filter(Boolean);
-    return branches.some((branch) => ['all', 'all branches', 'all campuses', 'all branch'].includes(branch) || branch === student);
-};
 const findStudent = async (email) => {
     const normalizedEmail = normalize(email);
     if (!normalizedEmail) return null;
@@ -216,6 +212,19 @@ const findStudent = async (email) => {
         rollNo: getCol(row, 5), joiningDate: getCol(row, 6), course: getCol(row, 7),
         branch: getCol(row, 8), photo: getCol(row, 9), qualification: getCol(row, 11), fresherStatus: getCol(row, 13),
         resume: getCol(row, 21), vacancyOpen: getCol(row, 29, 'No'),
+    };
+};
+
+const buildEventIdResolver = (eventRows) => {
+    const events = [];
+    for (let index = 1; index < eventRows.length; index++) {
+        const row = eventRows[index];
+        events.push(getEventDriveIds({ driveId: row[9], eventId: row[10] }, index + 1));
+    }
+    const aliases = buildUniqueEventIdIndex(events);
+    return (value) => {
+        const key = normalizeDriveId(value);
+        return key ? aliases.get(key)?.canonicalId || key : '';
     };
 };
 
@@ -267,8 +276,19 @@ const getDashboardData = async (req, res) => {
         }
 
         if (!userInfo.email) return res.status(404).json({ success: false, message: 'Student profile was not found.' });
+        const attendanceStudentRows = userDataRows.length > 1
+            ? userDataRows.slice(1).map(row => ({
+                id: normalize(row[3]),
+                full_name: row[1],
+                email: row[3],
+                roll_number: row[5],
+                branch_name: row[8],
+            }))
+            : await mysqlStudentProfileService.getStudentIdentityRows();
+        const attendanceIdentityIndex = buildAttendanceIdentityIndex(attendanceStudentRows);
         const actualBranch = normalize(userInfo.branch);
         const studentCourseAccess = await getStudentCourseAccess(userInfo.course);
+        const resolveEventId = buildEventIdResolver(evData);
         const vacancyAccess = /^(yes|true|1)$/i.test(String(userInfo.vacancyOpen || 'No').trim());
         const mysqlDriveData = usesMysqlStudentDrives()
             ? await mysqlStudentDriveService.getStudentDriveData({ email })
@@ -305,17 +325,18 @@ const getDashboardData = async (req, res) => {
             const isPlacementDrive = /placement drive/i.test(getCol(evData[i], 3));
             if (isPlacementDrive) {
                 if (!driveMatchesCourse(evData, evData[i], studentCourseAccess)) continue;
-            } else if (!branchMatches(evData[i][2] || 'All', actualBranch)) {
+            } else if (!branchMatches(evData[i][2], actualBranch)) {
                 continue;
             }
-            events.push({ date: evData[i][0] || "TBA", branch: evData[i][2] || "All", course: getEventCourse(evData, evData[i]), type: evData[i][3] || "GENERAL", title: evData[i][4] || "Event", description: evData[i][5] || "", time: evData[i][6] || "", location: evData[i][7] || "", posterLink: evData[i][8] || "", id: evData[i][9] || `DRK-${1000 + i}` });
+            const { canonicalId } = getEventDriveIds({ driveId: evData[i][9], eventId: evData[i][10] }, i + 1);
+            events.push({ date: evData[i][0] || "TBA", branch: evData[i][2] || "", course: getEventCourse(evData, evData[i]), type: evData[i][3] || "GENERAL", title: evData[i][4] || "Event", description: evData[i][5] || "", time: evData[i][6] || "", location: evData[i][7] || "", posterLink: evData[i][8] || "", id: canonicalId });
         }
 
         // Process Drive RSVPs
         let driveRSVPs = mysqlDriveData?.driveRSVPs || [];
         for (let i = 1; !usesMysqlStudentDrives() && i < driveData.length; i++) {
             if (normalize(driveData[i][3]) === email) {
-                driveRSVPs.push({ driveId: driveData[i][0] || "", status: driveData[i][8] || "" });
+                driveRSVPs.push({ driveId: resolveEventId(driveData[i][0]), status: driveData[i][8] || "" });
             }
         }
 
@@ -325,7 +346,6 @@ const getDashboardData = async (req, res) => {
         let isScheduledToday = false;
         const onlineSessions = [];
         const now = new Date();
-        const todayStr = formatDateIndia(now);
         const scheduleHeaders = schedData[0] || [];
         const onlineRows = await onlineAttendanceRows();
         const onlineHeaders = onlineRows[0] || [];
@@ -392,14 +412,32 @@ const getDashboardData = async (req, res) => {
             }
         }
         
+        const attendanceHeaders = attData[0] || [];
         for (let i = 1; i < attData.length; i++) {
-            if (normalize(attData[i][1]) === email) {
-                stats.attended++;
-                let recDate = attData[i][8] || "";
-                let numRating = parseInt((attData[i][6] || "0").charAt(0)) || 0;
-                attendanceHistory.push({ timestamp: attData[i][0], rating: numRating, dateStr: recDate });
-                if (recDate === todayStr || String(attData[i][0] || '').includes(todayStr)) hasMarkedToday = true;
-            }
+            const row = attData[i];
+            const recordEmail = normalize(readArraySheetField(row, attendanceHeaders, ['Student Email', 'Email', 'Mail ID'], 1));
+            const recordRoll = normalizeRoll(readArraySheetField(row, attendanceHeaders, ['Student ID', 'Student Id', 'StudentID', 'Roll Number', 'Roll No', 'IPCS Roll Number'], -1));
+            const recordName = readArraySheetField(row, attendanceHeaders, ['Student Name', 'Name'], 2);
+            const recordBranch = readArraySheetField(row, attendanceHeaders, ['Branch', 'Sitting Branch'], 3);
+            const identityMatch = matchAttendanceStudent({
+                sourceStudentId: recordRoll,
+                studentName: recordName,
+                branchName: recordBranch,
+            }, attendanceIdentityIndex);
+            const matchedStudentEmail = normalize(identityMatch.student?.normalized_email || identityMatch.student?.email || identityMatch.student?.personal_email);
+            const linkedToStudent = recordEmail === email
+                || (identityMatch.student && matchedStudentEmail === email);
+            if (!linkedToStudent) continue;
+
+            const status = readArraySheetField(row, attendanceHeaders, ['Attendance Status', 'Status'], -1);
+            if (/absent|pending|review|reject|cancel/i.test(status)) continue;
+            const timestamp = readArraySheetField(row, attendanceHeaders, ['Timestamp', 'Marked At', 'Submitted At', 'Created At'], 0);
+            const recDate = readArraySheetField(row, attendanceHeaders, ['Date', 'Attendance Date', 'Session Date'], 8);
+            const ratingText = readArraySheetField(row, attendanceHeaders, ['Rating', 'Session Rating'], 6);
+            stats.attended++;
+            const numRating = parseInt(String(ratingText || '0').charAt(0), 10) || 0;
+            attendanceHistory.push({ timestamp, rating: numRating, dateStr: recDate, status: status || 'Present', mode: 'Offline' });
+            if (isSameDay(recDate || timestamp, now)) hasMarkedToday = true;
         }
         attendanceHistory.reverse();
         stats.onLeave = Math.max(0, stats.totalConducted - stats.attended - pendingOnlineAttendanceCount);
@@ -486,6 +524,7 @@ const getDriveAlerts = async (req, res) => {
                 : DatabaseService.getSheetData('Drive_Registration!A:J', 10),
         ]);
         const studentCourseAccess = await getStudentCourseAccess(student.course);
+        const resolveEventId = buildEventIdResolver(eventRows);
         const drives = [];
         for (let index = 1; index < eventRows.length; index++) {
             const row = eventRows[index];
@@ -495,12 +534,12 @@ const getDriveAlerts = async (req, res) => {
             drives.push({
                 date: row[0] || 'TBA', branch: row[2] || 'All', type: row[3] || 'PLACEMENT DRIVE',
                 title: row[4] || 'Placement Drive', description: row[5] || '', time: row[6] || '',
-                location: row[7] || '', posterLink: row[8] || '', id: row[9] || `DRK-${1000 + index}`,
+                location: row[7] || '', posterLink: row[8] || '', id: getEventDriveIds({ driveId: row[9], eventId: row[10] }, index + 1).canonicalId,
             });
         }
         const driveRSVPs = responseRows.slice(1)
             .filter((row) => normalize(row[3]) === email)
-            .map((row) => ({ driveId: row[0] || '', status: row[8] || '' }));
+            .map((row) => ({ driveId: resolveEventId(row[0]), status: row[8] || '' }));
         return res.status(200).json({ success: true, drives, driveRSVPs });
     } catch (error) {
         console.error('Drive reminder poll failed:', error.message);
@@ -1163,7 +1202,7 @@ const submitDriveResponse = async (req, res) => {
         const student = await findStudent(email);
         if (!student) return res.status(404).json({ success: false, message: 'Student profile was not found.' });
         const { driveId, title, status } = req.body;
-        const targetDriveId = driveId || title || "N/A";
+        const targetDriveId = normalizeDriveId(driveId || title) || "N/A";
         if (!['Registered', 'Not Attending', 'Maybe', 'Not Interested'].includes(status)) return res.status(400).json({ success: false, message: 'Select a valid drive response.' });
 
         const [rows, eventRows, contacts] = await Promise.all([
@@ -1172,15 +1211,15 @@ const submitDriveResponse = async (req, res) => {
             DatabaseService.getSheetData("Contact!A:H"),
         ]);
         const event = eventRows.slice(1).find((row, index) => {
-            const id = getCol(row, 9) || `DRK-${1000 + index + 1}`;
-            return id === String(targetDriveId) && /placement drive/i.test(getCol(row, 3));
+            const id = normalizeDriveId(getCol(row, 9)) || generatedDriveId(index + 2);
+            return id === targetDriveId && /placement drive/i.test(getCol(row, 3));
         });
         if (!event) return res.status(404).json({ success: false, message: 'This placement drive is no longer available.' });
         const studentCourseAccess = await getStudentCourseAccess(student.course);
         if (!driveMatchesCourse(eventRows, event, studentCourseAccess)) return res.status(403).json({ success: false, message: 'This drive is not assigned to your course.' });
         if (isEventPast(getCol(event, 0), getCol(event, 6))) return res.status(400).json({ success: false, message: 'This placement drive has already passed.' });
         for (let i = 1; i < rows.length; i++) {
-            if (rows[i][0] === targetDriveId && normalize(rows[i][3]) === email) {
+            if (normalizeDriveId(rows[i][0]) === targetDriveId && normalize(rows[i][3]) === email) {
                 return res.status(400).json({ success: false, message: 'You have already submitted a response for this drive.' });
             }
         }

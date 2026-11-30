@@ -60,17 +60,19 @@ async function getVacancyData({ email, connection: suppliedConnection = null }) 
     try {
         const [studentRows] = await connection.execute(
             `SELECT sp.id AS student_id, sp.roll_number, sp.resume_url, sp.status AS student_status,
+                    u.status AS user_status,
                     sp.course_id, sp.metadata AS profile_metadata, c.name AS course_name,
                     c.category AS course_category
              FROM users u JOIN student_profiles sp ON sp.user_id = u.id
              LEFT JOIN courses c ON c.id = sp.course_id
-             WHERE u.normalized_email = ? AND u.role = 'student' LIMIT 1`,
+             WHERE u.normalized_email = ? AND u.role = 'student' LIMIT 2`,
             [normalizedEmail],
         );
         const student = studentRows[0];
         if (!student) throw new ApplicationError(404, 'STUDENT_NOT_FOUND', 'Student profile was not found.');
-        if (normalizeId(student.student_status) === 'inactive') {
-            throw new ApplicationError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is inactive. Contact your Placement Officer.');
+        if (studentRows.length > 1) throw new ApplicationError(409, 'STUDENT_IDENTITY_AMBIGUOUS', 'Your student profile needs staff review before job access can be used.');
+        if (normalizeId(student.user_status) !== 'active' || normalizeId(student.student_status) !== 'active') {
+            throw new ApplicationError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is not active. Contact your Placement Officer.');
         }
         const profileFields = parseJson(student.profile_metadata).fields || {};
         const vacancyAccess = /^(yes|true|1)(?:\b|$)/i.test(text(fieldValue({ fields: profileFields }, 'Vacancy Open')));
@@ -170,7 +172,7 @@ async function applyForOpening({ email, jobId, connection: suppliedConnection = 
     try {
         if (ownsConnection) await connection.beginTransaction();
         const [studentRows] = await connection.execute(
-            `SELECT u.id AS user_id, u.full_name, u.normalized_email, sp.id AS student_id,
+            `SELECT u.id AS user_id, u.full_name, u.normalized_email, u.status AS user_status, sp.id AS student_id,
                     sp.roll_number, sp.personal_email, sp.phone, sp.resume_url, sp.status AS student_status,
                     sp.course_id, c.name AS course_name, c.category AS course_category, b.name AS branch_name,
                     sp.metadata AS profile_metadata
@@ -179,13 +181,14 @@ async function applyForOpening({ email, jobId, connection: suppliedConnection = 
              LEFT JOIN courses c ON c.id = sp.course_id
              LEFT JOIN branches b ON b.id = sp.branch_id
              WHERE u.normalized_email = ? AND u.role = 'student'
-             LIMIT 1 FOR UPDATE`,
+             LIMIT 2 FOR UPDATE`,
             [normalizedEmail],
         );
         const student = studentRows[0];
         if (!student) throw new ApplicationError(404, 'STUDENT_NOT_FOUND', 'Student profile was not found.');
-        if (normalizeId(student.student_status) === 'inactive') {
-            throw new ApplicationError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is inactive. Contact your Placement Officer.');
+        if (studentRows.length > 1) throw new ApplicationError(409, 'STUDENT_IDENTITY_AMBIGUOUS', 'Your student profile needs staff review before an application can be submitted.');
+        if (normalizeId(student.user_status) !== 'active' || normalizeId(student.student_status) !== 'active') {
+            throw new ApplicationError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is not active. Contact your Placement Officer.');
         }
 
         const profileMetadata = parseJson(student.profile_metadata);

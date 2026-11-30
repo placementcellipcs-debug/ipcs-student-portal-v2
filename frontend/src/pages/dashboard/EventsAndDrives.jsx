@@ -4,6 +4,7 @@ import api from '../../config/axios';
 import DriveImage from '../../components/ui/DriveImage';
 import ModalPortal from '../../components/ui/ModalPortal';
 import { formatPortalDate, formatPortalTime, isEventPast, parsePortalDate } from '../../utils/portalDate';
+import { normalizeDriveId } from '../../utils/driveId';
 
 export default function EventsAndDrives() {
   const { user } = useOutletContext();
@@ -33,11 +34,11 @@ export default function EventsAndDrives() {
     Promise.resolve().then(() => {
       if (!cancelled) { setLoading(true); setLoadError(''); }
     });
-    api.post('/api/dashboard/data', {})
+    api.post('/api/dashboard/data', {}, { timeout: 30000 })
       .then((res) => {
         if (cancelled) return;
         if (!res.data.success) throw new Error(res.data.message || 'Events could not be loaded.');
-        setData({ events: res.data.events || [], driveRSVPs: res.data.driveRSVPs || [] });
+        setData({ events: res.data.events || [], driveRSVPs: (res.data.driveRSVPs || []).map((item) => ({ ...item, driveId: normalizeDriveId(item.driveId) })) });
       })
       .catch((error) => {
         if (cancelled) return;
@@ -58,18 +59,17 @@ export default function EventsAndDrives() {
     }
     setRsvpStatus({ type: 'info', message: 'Recording response...' });
     try {
-        const currentDriveId = eventModal.id || eventModal.title || eventModal.driveId;
-        const res = await api.post('/api/dashboard/drive-response', { 
-          driveId: currentDriveId, title: eventModal.title, name: user.name, phone: user.phone, 
-          email: user.email, course: user.course, branch: user.branch, qualification: user.qualification, 
-          resume: user.resume || "N/A", status: status, tpoBranch: user.branch 
-        });
+        const currentDriveId = normalizeDriveId(eventModal.id || eventModal['Drive ID'] || eventModal.driveId) || eventModal.title;
+        const res = await api.post('/api/dashboard/drive-response', {
+          driveId: currentDriveId,
+          status,
+        }, { timeout: 30000 });
         
         if (!res.data?.success) throw new Error(res.data?.message || 'The event response could not be saved.');
         setRsvpStatus({ type: 'success', message: `Your response is saved as “${status}”.` });
         setData(prev => ({
           ...prev,
-          driveRSVPs: [...(prev.driveRSVPs || []).filter((rsvp) => String(rsvp.driveId) !== String(currentDriveId)), { driveId: currentDriveId, status }],
+          driveRSVPs: [...(prev.driveRSVPs || []).filter((rsvp) => normalizeDriveId(rsvp.driveId) !== normalizeDriveId(currentDriveId)), { driveId: normalizeDriveId(currentDriveId), status }],
         }));
         setTimeout(() => { setEventModal(null); setRsvpStatus(null); }, 2000);
     } catch(error) {
@@ -96,7 +96,7 @@ export default function EventsAndDrives() {
     ? isEventPast(eventModal.date || eventModal['Date of the Event'], eventModal.time || eventModal['Time of the Event'], clockNow)
     : false;
 
-  if (loading) return <div style={{ textAlign: 'center', padding: '5rem', color: '#38bdf8' }}><i className="ph ph-spinner animate-spin" style={{ fontSize: '3rem' }}></i></div>;
+  if (loading) return <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: '5rem', color: '#38bdf8' }}><i className="ph ph-spinner animate-spin" aria-hidden="true" style={{ fontSize: '3rem' }}></i><span className="sr-only">Loading events…</span></div>;
 
   if (loadError) return (
     <section className="events-load-error">
@@ -120,7 +120,7 @@ export default function EventsAndDrives() {
       </nav>
 
       {data.events.length === 0 && view === 'calendar' && (
-        <div className="events-empty-note"><i className="ph ph-calendar-blank"></i><div><strong>No events are scheduled for your branch yet.</strong><span>New drives and campus sessions will appear on this calendar when they are published.</span></div></div>
+        <div className="events-empty-note"><i className="ph ph-calendar-blank" aria-hidden="true"></i><div><strong>No events are scheduled for your course or branch yet.</strong><span>New eligible placement drives and campus sessions will appear here when they are published.</span></div></div>
       )}
 
       {view === 'calendar' ? <div className="cal-layout">
@@ -231,8 +231,8 @@ export default function EventsAndDrives() {
                   {(() => {
                       const isPast = eventModalIsPast;
                       
-                      const driveId = eventModal.id || eventModal.title || eventModal['Drive ID'];
-                      const userRSVP = data.driveRSVPs?.find(r => r.driveId === driveId);
+                      const driveId = normalizeDriveId(eventModal.id || eventModal['Drive ID'] || eventModal.driveId) || eventModal.title;
+                      const userRSVP = data.driveRSVPs?.find(r => normalizeDriveId(r.driveId) === normalizeDriveId(driveId));
                       
                       if (userRSVP) {
                           const statusColor = userRSVP.status.toLowerCase() === 'registered' ? '#10b981' : '#ef4444';

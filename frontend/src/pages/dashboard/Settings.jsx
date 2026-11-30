@@ -7,12 +7,12 @@ const downloadSeenKey = (type) => `talenzo_app_download_seen_${type}`;
 const previousDownloadIds = { apk: '1D8vnuerOECQyZuvpjhYSeVG7A4B7ZTKV', exe: '1Xmf6gAeXxaoTmxEjpmrUnYlGHy7dMXM3' };
 
 export default function Settings() {
-  const { theme, toggleTheme, accent, setAccent, canInstallApp, installApp, isAppInstalled, isIOS } = useOutletContext();
+  const { theme, toggleTheme, accent, setAccent, canInstallApp, installApp, isAppInstalled, isIOS, isNativeApp } = useOutletContext();
   const [passwords, setPasswords] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [showPasswords, setShowPasswords] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState(null);
   const [savingPassword, setSavingPassword] = useState(false);
-  const [appDownloads, setAppDownloads] = useState({ loading: true, error: '', files: { apk: null, exe: null }, newVersions: { apk: false, exe: false } });
+  const [appDownloads, setAppDownloads] = useState({ loading: !isIOS, error: '', files: { apk: null, exe: null }, newVersions: { apk: false, exe: false } });
   const [downloadReloadKey, setDownloadReloadKey] = useState(0);
   const [selectedDownload, setSelectedDownload] = useState(null);
   const [startingDownload, setStartingDownload] = useState(false);
@@ -20,6 +20,7 @@ export default function Settings() {
 
   useEffect(() => {
     let cancelled = false;
+    if (isIOS) return undefined;
     const loadDownloads = () => {
       setAppDownloads((current) => ({ ...current, loading: !current.files?.apk && !current.files?.exe, error: '' }));
       return api.get('/api/dashboard/app-downloads', { timeout: 30000 })
@@ -46,7 +47,7 @@ export default function Settings() {
     loadDownloads();
     const refreshTimer = window.setInterval(loadDownloads, 60_000);
     return () => { cancelled = true; window.clearInterval(refreshTimer); };
-  }, [downloadReloadKey]);
+  }, [downloadReloadKey, isIOS]);
 
   const updatePassword = async (event) => {
     event.preventDefault();
@@ -186,7 +187,7 @@ export default function Settings() {
             {[
               { type: 'apk', label: 'Download for Android (.apk)', icon: 'ph-android-logo', color: '#34d399' },
               { type: 'exe', label: 'Download for Windows (.exe)', icon: 'ph-windows-logo', color: '#38bdf8' },
-            ].map(({ type, label, icon, color }) => {
+            ].filter(() => !isIOS).map(({ type, label, icon, color }) => {
               const file = appDownloads.files[type];
               return file ? (
                 <button key={type} type="button" className="btn-action" onClick={() => { setSelectedDownload({ type, file }); setDownloadError(''); }} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', textAlign: 'left', backgroundColor: '#1f2937', color: '#fff', border: '1px solid #374151' }}>
@@ -201,6 +202,12 @@ export default function Settings() {
               );
             })}
           </div>
+          {isIOS && <div className="install-instructions" role="status">
+            <strong>{isNativeApp ? 'You’re using Talenzo on iOS' : 'Use Talenzo on your iPhone or iPad'}</strong>
+            <p>{isNativeApp
+              ? 'Android APK and Windows installer files cannot be installed on iOS.'
+              : 'Open this portal in Safari, tap Share, then choose “Add to Home Screen”. Android and Windows installer files do not work on iOS.'}</p>
+          </div>}
           {appDownloads.error && <div className="alert alert-error" role="alert"><span>{appDownloads.error}{appDownloads.files.apk || appDownloads.files.exe ? ' Previously loaded downloads are still shown.' : ''}</span><button type="button" className="btn-action" onClick={() => { setAppDownloads((current) => ({ ...current, loading: true, error: '' })); setDownloadReloadKey((key) => key + 1); }}>Try again</button></div>}
 
           <hr style={{ borderColor: 'rgba(255,255,255,0.1)', margin: '0 0 20px 0' }} />

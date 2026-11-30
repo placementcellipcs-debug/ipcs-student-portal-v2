@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
 import { formatPortalDate, formatPortalTime } from '../../utils/portalDate';
+import { getPortalLocation, getPortalLocationErrorMessage } from '../../utils/portalLocation';
 
 export default function TalentinoAttendance() {
   const { user } = useOutletContext();
@@ -13,18 +14,18 @@ export default function TalentinoAttendance() {
   // Form States
   const [gpsCoords, setGpsCoords] = useState(null);
   const [locStatus, setLocStatus] = useState("Click to Capture GPS Location");
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [rating, setRating] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [attStatus, setAttStatus] = useState(null);
+  const [attendanceSubmitting, setAttendanceSubmitting] = useState(false);
   const [onlineSubmitting, setOnlineSubmitting] = useState('');
   const [onlineStatus, setOnlineStatus] = useState(null);
 
   const fetchDashboardData = useCallback(async () => {
     if (!user || !user.email) return;
     try {
-      const res = await api.post('/api/dashboard/data', { 
-        email: user.email, branch: user.branch, course: user.course, joiningDate: user.joiningDate 
-      }, { timeout: 30000 });
+      const res = await api.post('/api/dashboard/data', {}, { timeout: 30000 });
       if (!res.data.success) throw new Error(res.data?.message || 'Talentino attendance could not be loaded.');
       setData(res.data);
       setLoadError('');
@@ -49,34 +50,30 @@ export default function TalentinoAttendance() {
     setReloadKey((key) => key + 1);
   };
 
-  const captureGPS = () => {
-    if (loadError) return;
-    if (!data.isScheduledToday || data.hasMarkedToday) return; 
-    setLocStatus("Capturing Satellite Data...");
-    
-    if (!navigator.geolocation) { 
-      setLocStatus("GPS Not Supported by Browser"); 
-      return; 
+  const captureGPS = async () => {
+    if (loadError || gpsLoading) return;
+    if (!data.isScheduledToday || data.hasMarkedToday) return;
+    setGpsCoords(null);
+    setGpsLoading(true);
+    setLocStatus('Requesting precise location access…');
+    try {
+      const position = await getPortalLocation();
+      setGpsCoords({ lat: position.latitude, lng: position.longitude });
+      const accuracy = position.accuracy ? `, ±${Math.round(position.accuracy)} m accuracy` : '';
+      setLocStatus(`${position.latitude.toFixed(4)}, ${position.longitude.toFixed(4)} (GPS verified${accuracy})`);
+    } catch (error) {
+      setLocStatus(getPortalLocationErrorMessage(error));
+    } finally {
+      setGpsLoading(false);
     }
-    
-    navigator.geolocation.getCurrentPosition(
-      (pos) => { 
-        setGpsCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }); 
-        setLocStatus(`${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)} (GPS Verified)`); 
-      }, 
-      (error) => {
-        setLocStatus(error.code === 1
-          ? 'GPS permission denied. Please enable location.'
-          : 'Could not determine your location. Please try again.');
-      }
-    );
   };
 
   const submitOnlineAttendance = async sessionId => {
     setOnlineSubmitting(sessionId);
     setOnlineStatus(null);
     try {
-      const response = await api.post('/api/dashboard/attendance', { sessionId });
+      const response = await api.post('/api/dashboard/attendance', { sessionId }, { timeout: 30000 });
+      if (!response.data?.success) throw new Error(response.data?.message || 'Could not submit attendance. Please try again.');
       setOnlineStatus({ type: 'success', message: response.data?.message || 'Attendance was submitted for TPO review.' });
       await fetchDashboardData();
     } catch (error) {
@@ -87,23 +84,31 @@ export default function TalentinoAttendance() {
   };
 
   const submitAttendance = async () => {
+    if (attendanceSubmitting || !gpsCoords || rating < 1) return;
+    setAttendanceSubmitting(true);
     setAttStatus({ type: 'info', message: 'Verifying location and syncing with server...' });
     try {
-      const res = await api.post('/api/dashboard/attendance', { 
-        email: user.email, name: user.name, branch: user.branch, course: user.course, 
-        rating, location: locStatus, userLat: gpsCoords?.lat || null, userLng: gpsCoords?.lng || null, feedback 
-      });
+      const res = await api.post('/api/dashboard/attendance', {
+        rating,
+        userLat: gpsCoords?.lat || null,
+        userLng: gpsCoords?.lng || null,
+        feedback,
+      }, { timeout: 30000 });
       
       if(res.data.success) { 
         setAttStatus({ type: 'success', message: 'Attendance marked successfully!' }); 
-        fetchDashboardData(); // Refresh to show "Already Marked"
+        await fetchDashboardData(); // Refresh to show "Already Marked"
+      } else {
+        throw new Error(res.data?.message || 'Attendance could not be saved. Please try again.');
       }
     } catch(err) { 
-      setAttStatus({ type: 'error', message: err.response?.data?.message || 'Failed to submit attendance.' }); 
+      setAttStatus({ type: 'error', message: err.response?.data?.message || err.message || 'Failed to submit attendance.' });
+    } finally {
+      setAttendanceSubmitting(false);
     }
   };
 
-  if (loading) return <div style={{ textAlign: 'center', padding: '5rem', color: '#10b981' }}><i className="ph ph-spinner animate-spin" style={{ fontSize: '3rem' }}></i></div>;
+  if (loading) return <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: '5rem', color: '#10b981' }}><i className="ph ph-spinner animate-spin" aria-hidden="true" style={{ fontSize: '3rem' }}></i><span className="sr-only">Loading Talentino attendance…</span></div>;
   if (loadError) return <section className="events-load-error"><span><i className="ph ph-calendar-x"></i></span><h2>Talentino didn’t load</h2><p>{loadError}</p><button className="btn-action" type="button" onClick={retryLoad}><i className="ph ph-arrow-clockwise"></i> Try again</button></section>;
 
   const totalConducted = data.stats?.totalConducted || 0;
@@ -198,9 +203,10 @@ export default function TalentinoAttendance() {
                 
                 <div className="form-group">
                   <label>Step 1: Geofence Verification</label>
-                  <button type="button" className="attendance-gps-button" disabled={!data.isScheduledToday || data.hasMarkedToday} onClick={captureGPS} style={{ background: gpsCoords ? 'rgba(16, 185, 129, 0.15)' : 'var(--input-bg)', color: gpsCoords ? '#10b981' : 'var(--text-main)', border: `1px solid ${gpsCoords ? '#10b981' : 'var(--input-border)'}`, boxShadow: gpsCoords ? '0 0 20px rgba(16, 185, 129, 0.2)' : 'none' }}>
-                    <i className="ph-fill ph-map-pin" style={{ marginRight: '10px' }}></i> {locStatus}
+                  <button type="button" className="attendance-gps-button" disabled={!data.isScheduledToday || data.hasMarkedToday || gpsLoading} onClick={captureGPS} aria-busy={gpsLoading} style={{ background: gpsCoords ? 'rgba(16, 185, 129, 0.15)' : 'var(--input-bg)', color: gpsCoords ? '#10b981' : 'var(--text-main)', border: `1px solid ${gpsCoords ? '#10b981' : 'var(--input-border)'}`, boxShadow: gpsCoords ? '0 0 20px rgba(16, 185, 129, 0.2)' : 'none' }}>
+                    <i className={`ph ${gpsLoading ? 'ph-spinner-gap animate-spin' : 'ph-fill ph-map-pin'}`} style={{ marginRight: '10px' }} aria-hidden="true"></i> {locStatus}
                   </button>
+                  <p className="portal-note" role="status" aria-live="polite">{gpsLoading ? 'Waiting for a precise location. Keep this page open and allow location access.' : gpsCoords ? 'Location captured. Your coordinates are sent only with this offline attendance check-in.' : ''}</p>
                 </div>
               </div>
 
@@ -223,10 +229,11 @@ export default function TalentinoAttendance() {
                 <button 
                   className="btn-action" 
                   style={{ width: '100%', padding: '1.2rem', fontSize: '1.1rem', background: (data.isScheduledToday && gpsCoords && rating > 0) ? '#10b981' : 'var(--input-border)', color: (data.isScheduledToday && gpsCoords && rating > 0) ? '#fff' : '#64748b' }} 
-                  disabled={!(data.isScheduledToday && gpsCoords && rating > 0)} 
+                  disabled={!(data.isScheduledToday && gpsCoords && rating > 0) || attendanceSubmitting}
+                  aria-busy={attendanceSubmitting}
                   onClick={submitAttendance}
                 >
-                  Confirm & Sync Attendance &rarr;
+                  {attendanceSubmitting ? 'Submitting attendance…' : 'Confirm & Sync Attendance →'}
                 </button>
                 {attStatus && <div className={`alert alert-${attStatus.type}`} style={{marginTop: '15px'}}>{attStatus.message}</div>}
               </div>

@@ -1,4 +1,6 @@
 const mysqlPool = require('../config/mysqlPool');
+const { normalizeDriveId, getEventDriveIds } = require('../utils/driveId');
+const { buildAttendanceIdentityIndex, matchAttendanceStudent } = require('../utils/attendanceIdentity');
 
 const asText = value => String(value ?? '').trim();
 const normalized = value => asText(value).toLocaleLowerCase('en-US').replace(/\s+/g, ' ');
@@ -44,10 +46,10 @@ function isScryptHash(value) {
 
 async function loadRows(pool, sourceKey, tabName) {
     const [rows] = await pool.execute(
-        'SELECT row_data_json FROM source_sheet_records WHERE source_key = ? AND tab_name = ? ORDER BY sheet_row_number',
+        'SELECT sheet_row_number, row_data_json FROM source_sheet_records WHERE source_key = ? AND tab_name = ? ORDER BY sheet_row_number',
         [sourceKey, tabName],
     );
-    return rows.map(row => parseJson(row.row_data_json));
+    return rows.map(row => ({ ...parseJson(row.row_data_json), sheetRowNumber: Number(row.sheet_row_number) }));
 }
 
 async function main() {
@@ -58,7 +60,7 @@ async function main() {
         );
         if (latestRows[0]?.status !== 'completed') throw new Error('The latest source import must complete before data-quality checks run.');
 
-        const [students, jobs, applied, tracker, placements, events, driveRegistrations, users, contacts, assets, branches, courseMatrix] = await Promise.all([
+        const [students, jobs, applied, tracker, placements, events, driveRegistrations, users, contacts, assets, branches, courseMatrix, academicAttendance, talentinoAttendance] = await Promise.all([
             loadRows(pool, 'shared_student_data', 'Data'),
             loadRows(pool, 'shared_placement', 'NewsLetter'),
             loadRows(pool, 'shared_placement', 'Opening_Applied'),
@@ -71,11 +73,16 @@ async function main() {
             loadRows(pool, 'tpo_asset', 'Asset_Register_V3'),
             loadRows(pool, 'shared_operations', 'Branches'),
             loadRows(pool, 'shared_learning', 'Courses'),
+            loadRows(pool, 'shared_learning', 'Attendance'),
+            loadRows(pool, 'shared_learning', 'Talentino_Attendance'),
         ]);
 
         const jobIds = new Set(jobs.map(row => normalized(getField(row, 'JOBID', 'Job ID'))).filter(Boolean));
-        const eventIds = new Set(events.flatMap(row => ['Event_ID', 'Drive ID'].map(name => normalized(getField(row, name))).filter(Boolean)));
-        const knownDriveIds = new Set([...jobIds, ...eventIds]);
+        const eventAliases = events.flatMap((row, index) => getEventDriveIds({
+            driveId: getField(row, 'Drive ID'),
+            eventId: getField(row, 'Event_ID', 'Event ID', 'ID'),
+        }, row.sheetRowNumber || index + 2).aliases.map(normalizeDriveId));
+        const knownDriveIds = new Set(eventAliases.filter(Boolean));
         const missingApplicationJob = applied.filter(row => {
             const jobId = normalized(getField(row, 'Job ID'));
             return jobId && !jobIds.has(jobId);
@@ -85,7 +92,7 @@ async function main() {
             return jobId && !jobIds.has(jobId);
         }).length;
         const missingDriveReference = driveRegistrations.filter(row => {
-            const driveId = normalized(getField(row, 'Drive ID'));
+            const driveId = normalizeDriveId(getField(row, 'Drive ID', 'Drive ID / Event ID'));
             return driveId && !knownDriveIds.has(driveId);
         }).length;
         const userEmails = new Set(users.map(row => normalized(getField(row, 'Email'))).filter(Boolean));
@@ -100,10 +107,39 @@ async function main() {
         const knownCourseNames = new Set([...courseNamesFromStudentRows, ...courseNamesFromMatrix]);
         const studentBranchNames = students.map(row => normalized(getField(row, 'Branch'))).filter(Boolean);
         const studentRollCounts = new Map();
+        const studentEmailCounts = new Map();
         for (const row of students) {
             const roll = normalized(getField(row, 'IPCS Roll Number', 'Roll No', 'Roll Number')).replace(/\s+/g, '');
             if (roll) studentRollCounts.set(roll, (studentRollCounts.get(roll) || 0) + 1);
+            const email = normalized(getField(row, 'Mail ID', 'Email'));
+            if (email) studentEmailCounts.set(email, (studentEmailCounts.get(email) || 0) + 1);
         }
+        const uniqueStudentEmails = new Set([...studentEmailCounts].filter(([, count]) => count === 1).map(([email]) => email));
+        const attendanceIdentityIndex = buildAttendanceIdentityIndex(students.map(row => ({
+            roll_number: getField(row, 'IPCS Roll Number', 'Roll No', 'Roll Number'),
+            full_name: getField(row, 'Name', 'Student Name'),
+            branch_name: getField(row, 'Branch'),
+            email: getField(row, 'Mail ID', 'Email'),
+        })));
+        const academicAttendanceMatches = academicAttendance.map(row => matchAttendanceStudent({
+            sourceStudentId: getField(row, 'Student ID', 'Student Id', 'StudentID', 'Roll Number', 'Roll No', 'IPCS Roll Number'),
+            studentName: getField(row, 'Student Name', 'Name'),
+            branchName: getField(row, 'Branch', 'Sitting Branch'),
+        }, attendanceIdentityIndex));
+        const academicAttendanceLinked = academicAttendanceMatches.filter(result => result.student).length;
+        const academicAttendanceLinkedByRoll = academicAttendanceMatches.filter(result => result.method === 'roll_number').length;
+        const academicAttendanceLinkedByNameBranch = academicAttendanceMatches.filter(result => result.method === 'exact_unique_name_branch').length;
+        const academicAttendanceAmbiguousByNameBranch = academicAttendanceMatches.filter(result => result.reason === 'ambiguous_name_and_branch').length;
+        const talentinoAttendanceMatches = talentinoAttendance.map(row => {
+            const email = normalized(getField(row, 'Student Email', 'Email', 'Mail ID'));
+            if (email && uniqueStudentEmails.has(email)) return { method: 'unique_email' };
+            return matchAttendanceStudent({
+                sourceStudentId: getField(row, 'Student ID', 'Student Id', 'StudentID', 'Roll Number', 'Roll No', 'IPCS Roll Number'),
+                studentName: getField(row, 'Student Name', 'Name'),
+                branchName: getField(row, 'Branch', 'Sitting Branch'),
+            }, attendanceIdentityIndex);
+        });
+        const talentinoAttendanceLinked = talentinoAttendanceMatches.filter(result => result.method).length;
         const staffEmployeeIds = [
             ...users.map(row => getField(row, 'Employee_ID')),
             ...contacts.map(row => getField(row, 'Emp ID')),
@@ -172,6 +208,20 @@ async function main() {
                 repeatedEventIds: duplicateOccurrences(events.map(row => getField(row, 'Event_ID'))),
                 driveRegistrations: driveRegistrations.length,
                 unknownNonblankDriveIds: missingDriveReference,
+            },
+            attendanceLinkReview: {
+                academicAttendanceRows: academicAttendance.length,
+                academicAttendanceLinkedByUniqueStudentRoll: academicAttendanceLinkedByRoll,
+                academicAttendanceEligibleByExactUniqueNameAndBranch: academicAttendanceLinkedByNameBranch,
+                academicAttendanceAmbiguousNameAndBranch: academicAttendanceAmbiguousByNameBranch,
+                academicAttendanceLinkedByConservativeIdentityRules: academicAttendanceLinked,
+                academicAttendanceUnmatchedOrAmbiguous: academicAttendance.length - academicAttendanceLinked,
+                talentinoAttendanceRows: talentinoAttendance.length,
+            talentinoAttendanceLinkedByUniqueStudentEmailOrRoll: talentinoAttendanceMatches.filter(result => ['unique_email', 'roll_number'].includes(result.method)).length,
+            talentinoAttendanceLinkedByConservativeIdentityRules: talentinoAttendanceLinked,
+                talentinoAttendanceEligibleByExactUniqueNameAndBranch: talentinoAttendanceMatches.filter(result => result.method === 'exact_unique_name_branch').length,
+                talentinoAttendanceAmbiguousNameAndBranch: talentinoAttendanceMatches.filter(result => result.reason === 'ambiguous_name_and_branch').length,
+                talentinoAttendanceUnmatchedOrAmbiguous: talentinoAttendance.length - talentinoAttendanceLinked,
             },
             staff: {
                 users: users.length,

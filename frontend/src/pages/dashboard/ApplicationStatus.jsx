@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
-import { formatPortalDateTime } from '../../utils/portalDate';
+import { formatPortalDateTime, parsePortalDateTime } from '../../utils/portalDate';
 
 const getStatusGroup = (status = '') => {
   const value = String(status).toLowerCase();
@@ -43,13 +43,37 @@ export default function ApplicationStatus() {
     return () => { cancelled = true; };
   }, [user?.email, reloadKey]);
 
-  const counts = useMemo(() => appliedJobs.reduce((total, job) => {
+  const { uniqueApplications, duplicateSourceRows } = useMemo(() => {
+    const byJobId = new Map();
+    const withoutJobId = [];
+    let duplicates = 0;
+    const timestampFor = (job) => {
+      const date = parsePortalDateTime(getJobValue(job, ['date', 'TimeStamp', 'Timestamp', 'time'], ''));
+      return date instanceof Date ? date.getTime() : 0;
+    };
+    for (const job of appliedJobs) {
+      const jobId = String(getJobValue(job, ['jobId', 'Job ID', 'id'], '')).trim().toLocaleLowerCase('en-US');
+      if (!jobId || jobId === 'n/a' || jobId === 'application') {
+        withoutJobId.push(job);
+        continue;
+      }
+      const current = byJobId.get(jobId);
+      if (!current) byJobId.set(jobId, job);
+      else {
+        duplicates += 1;
+        if (timestampFor(job) >= timestampFor(current)) byJobId.set(jobId, job);
+      }
+    }
+    return { uniqueApplications: [...byJobId.values(), ...withoutJobId], duplicateSourceRows: duplicates };
+  }, [appliedJobs]);
+
+  const counts = useMemo(() => uniqueApplications.reduce((total, job) => {
     total[getStatusGroup(getJobValue(job, ['status', 'Status'], 'Applied'))] += 1;
     return total;
-  }, { Applied: 0, Processing: 0, Rejected: 0, Offer: 0 }), [appliedJobs]);
-  const visibleJobs = appliedJobs.filter((job) => filter === 'All' || getStatusGroup(getJobValue(job, ['status', 'Status'], 'Applied')) === filter);
+  }, { Applied: 0, Processing: 0, Rejected: 0, Offer: 0 }), [uniqueApplications]);
+  const visibleJobs = uniqueApplications.filter((job) => filter === 'All' || getStatusGroup(getJobValue(job, ['status', 'Status'], 'Applied')) === filter);
   const tabs = [
-    { label: 'All applications', key: 'All', count: appliedJobs.length },
+    { label: 'All applications', key: 'All', count: uniqueApplications.length },
     { label: 'Applied', key: 'Applied', count: counts.Applied },
     { label: 'Processing', key: 'Processing', count: counts.Processing },
     { label: 'Rejected', key: 'Rejected', count: counts.Rejected },
@@ -68,7 +92,7 @@ export default function ApplicationStatus() {
       </section>
 
       <section className="job-tracker-summary" aria-label="Application summary">
-        <div className="job-tracker-summary-card"><span className="job-tracker-summary-icon blue"><i className="ph ph-paper-plane-tilt"></i></span><div><small>Total applications</small><strong>{loading ? '—' : appliedJobs.length}</strong></div></div>
+        <div className="job-tracker-summary-card"><span className="job-tracker-summary-icon blue"><i className="ph ph-paper-plane-tilt"></i></span><div><small>Total applications</small><strong>{loading ? '—' : uniqueApplications.length}</strong></div></div>
         <div className="job-tracker-summary-card"><span className="job-tracker-summary-icon cyan"><i className="ph ph-hourglass-medium"></i></span><div><small>In progress</small><strong>{loading ? '—' : counts.Processing}</strong></div></div>
         <div className="job-tracker-summary-card"><span className="job-tracker-summary-icon green"><i className="ph ph-confetti"></i></span><div><small>Offers</small><strong>{loading ? '—' : counts.Offer}</strong></div></div>
       </section>
@@ -76,7 +100,7 @@ export default function ApplicationStatus() {
       <section className="job-tracker-panel">
         <div className="job-tracker-panel-heading">
           <div><p className="eyebrow">Application pipeline</p><h2>Your applications</h2></div>
-          <span className="job-tracker-total">{loading || error ? '— total' : `${appliedJobs.length} total`}</span>
+          <span className="job-tracker-total">{loading || error ? '— total' : `${uniqueApplications.length} total`}</span>
         </div>
         <div className="job-tracker-tabs" role="tablist" aria-label="Filter applications">
           {tabs.map((tab) => (
@@ -86,12 +110,14 @@ export default function ApplicationStatus() {
           ))}
         </div>
 
+        {!loading && !error && duplicateSourceRows > 0 && <p className="portal-note" role="status">{duplicateSourceRows} duplicate source {duplicateSourceRows === 1 ? 'record was' : 'records were'} grouped by job ID. The latest application update is shown.</p>}
+
         {loading ? (
           <div className="job-tracker-empty"><i className="ph ph-spinner animate-spin"></i><p>Loading your application history…</p></div>
         ) : error ? (
           <div className="job-tracker-empty error" role="alert"><i className="ph ph-warning-circle"></i><p>{error}</p><button type="button" className="btn-action" onClick={() => { setLoading(true); setReloadKey((key) => key + 1); }}>Try again</button></div>
         ) : visibleJobs.length === 0 ? (
-          <div className="job-tracker-empty"><i className="ph ph-briefcase"></i><h3>{appliedJobs.length ? 'No applications in this stage' : 'Your next opportunity starts here'}</h3><p>{appliedJobs.length ? 'Choose another status to see more of your applications.' : 'When you apply to an IPCS opening, its progress will appear here.'}</p></div>
+          <div className="job-tracker-empty"><i className="ph ph-briefcase"></i><h3>{uniqueApplications.length ? 'No applications in this stage' : 'Your next opportunity starts here'}</h3><p>{uniqueApplications.length ? 'Choose another status to see more of your applications.' : 'When you apply to an IPCS opening, its progress will appear here.'}</p></div>
         ) : (
           <div className="job-tracker-list">
             {visibleJobs.map((job, index) => {

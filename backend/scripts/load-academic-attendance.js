@@ -1,11 +1,11 @@
 const crypto = require('crypto');
 const mysqlPool = require('../config/mysqlPool');
 const { parseSourceDateTime } = require('../utils/sourceDateTime');
+const { buildAttendanceIdentityIndex, matchAttendanceStudent } = require('../utils/attendanceIdentity');
 
 const text = value => String(value ?? '').normalize('NFKC').trim();
 const normalized = value => text(value).toLocaleLowerCase('en-US').replace(/\s+/g, ' ');
 const compact = value => normalized(value).replace(/[^a-z0-9]/g, '');
-const rollKey = value => normalized(value).replace(/\s+/g, '');
 
 function makeId(scope, key) {
   const bytes = crypto.createHash('sha256').update(`${scope}:${key}`).digest().subarray(0, 16);
@@ -32,18 +32,6 @@ function safeFields(fields) {
   return Object.fromEntries(Object.entries(fields || {}).filter(([key]) => !/password|secret|token/i.test(key)));
 }
 
-function uniqueMap(rows, keySelector) {
-  const buckets = new Map();
-  for (const row of rows) {
-    const key = keySelector(row);
-    if (!key) continue;
-    const items = buckets.get(key) || [];
-    items.push(row);
-    buckets.set(key, items);
-  }
-  return new Map([...buckets].filter(([, items]) => items.length === 1).map(([key, items]) => [key, items[0]]));
-}
-
 function parsedDate(value) {
   return parseSourceDateTime(value)?.slice(0, 10) || null;
 }
@@ -66,11 +54,19 @@ async function main() {
        ORDER BY sheet_row_number`,
     );
     const [students, branches, courses] = await Promise.all([
-      connection.execute('SELECT id, normalized_roll_number FROM student_profiles').then(([rows]) => rows),
+      connection.execute(
+        `SELECT sp.id, sp.normalized_roll_number, sp.roll_number, sp.personal_email, sp.metadata,
+                u.normalized_email,
+                COALESCE(NULLIF(u.full_name, ''), JSON_UNQUOTE(JSON_EXTRACT(sp.metadata, '$.fields.Name'))) AS full_name,
+                COALESCE(NULLIF(b.name, ''), JSON_UNQUOTE(JSON_EXTRACT(sp.metadata, '$.fields.Branch'))) AS branch_name
+           FROM student_profiles sp
+           LEFT JOIN users u ON u.id = sp.user_id
+           LEFT JOIN branches b ON b.id = sp.branch_id`,
+      ).then(([rows]) => rows),
       connection.execute('SELECT id, normalized_name FROM branches').then(([rows]) => rows),
       connection.execute('SELECT id, normalized_name FROM courses').then(([rows]) => rows),
     ]);
-    const studentByRoll = uniqueMap(students, row => rollKey(row.normalized_roll_number));
+    const studentIdentityIndex = buildAttendanceIdentityIndex(students);
     const branchByName = new Map(branches.map(row => [normalized(row.normalized_name), row.id]));
     const courseByName = new Map(courses.map(row => [normalized(row.normalized_name), row.id]));
     const candidates = sourceRows.map(row => {
@@ -78,8 +74,10 @@ async function main() {
       const sourceStudentId = text(fieldValue(fields, 'Student ID', 'Student Id', 'StudentID', 'Roll Number', 'Roll No', 'IPCS Roll Number'));
       const branchName = text(fieldValue(fields, 'Branch', 'Sitting Branch'));
       const mainCourse = text(fieldValue(fields, 'Main Course', 'Course', 'Program'));
+      const studentName = text(fieldValue(fields, 'Student Name', 'Name'));
       const sourceDate = fieldValue(fields, 'Date', 'Attendance Date');
       const attendanceDate = parsedDate(sourceDate);
+      const studentMatch = matchAttendanceStudent({ sourceStudentId, studentName, branchName }, studentIdentityIndex);
       return {
         id: makeId('academic-attendance', `shared_learning:Attendance:${row.sheet_row_number}`),
         sourceKey: 'shared_learning',
@@ -88,9 +86,11 @@ async function main() {
         attendanceId: text(fieldValue(fields, 'Attendance ID', 'Attendance Id', 'AttendanceID', 'Record ID')).slice(0, 160) || null,
         sessionId: text(fieldValue(fields, 'Session ID', 'Session Id', 'SessionID')).slice(0, 160) || null,
         trainingId: text(fieldValue(fields, 'Training ID', 'Training Id', 'TrainingID')).slice(0, 160) || null,
-        studentProfileId: studentByRoll.get(rollKey(sourceStudentId))?.id || null,
+        studentProfileId: studentMatch.student?.id || null,
+        studentIdentityMatchMethod: studentMatch.method || null,
+        studentIdentityMatchReason: studentMatch.reason || null,
         sourceStudentId: sourceStudentId.slice(0, 160) || null,
-        studentName: text(fieldValue(fields, 'Student Name', 'Name')).slice(0, 200) || null,
+        studentName: studentName.slice(0, 200) || null,
         courseId: courseByName.get(normalized(mainCourse)) || null,
         mainCourse: mainCourse.slice(0, 200) || null,
         subCourse: text(fieldValue(fields, 'Sub Course', 'Specialization')).slice(0, 200) || null,
@@ -102,14 +102,23 @@ async function main() {
         verified: text(fieldValue(fields, 'Verified')).slice(0, 40) || null,
         verifiedBy: text(fieldValue(fields, 'Verified By')).slice(0, 200) || null,
         remarks: text(fieldValue(fields, 'Remarks')) || null,
-        metadata: JSON.stringify({ sourceRow: Number(row.sheet_row_number), fields: safeFields(fields) }),
+        metadata: JSON.stringify({
+          sourceRow: Number(row.sheet_row_number),
+          studentIdentityMatchMethod: studentMatch.method || null,
+          studentIdentityMatchReason: studentMatch.reason || null,
+          fields: safeFields(fields),
+        }),
       };
     });
     const report = {
       mode: apply ? 'apply' : 'preview',
       sourceTabRows: sourceRows.length,
       matchedStudentProfiles: candidates.filter(row => row.studentProfileId).length,
+      matchedByUniqueRollNumber: candidates.filter(row => row.studentIdentityMatchMethod === 'roll_number').length,
+      matchedByExactUniqueNameAndBranch: candidates.filter(row => row.studentIdentityMatchMethod === 'exact_unique_name_branch').length,
       unlinkedStudentIdentitiesRetained: candidates.filter(row => !row.studentProfileId).length,
+      ambiguousNameAndBranchCandidates: candidates.filter(row => row.studentIdentityMatchReason === 'ambiguous_name_and_branch').length,
+      otherUnresolvedIdentityCandidates: candidates.filter(row => !row.studentProfileId && row.studentIdentityMatchReason !== 'ambiguous_name_and_branch').length,
       linkedBranches: candidates.filter(row => row.branchId).length,
       linkedCourses: candidates.filter(row => row.courseId).length,
       rowsWithValidAttendanceDate: candidates.filter(row => row.attendanceDate).length,

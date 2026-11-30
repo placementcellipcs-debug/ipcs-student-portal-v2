@@ -62,7 +62,19 @@ async function getStudentByEmail(email, suppliedConnection = null) {
     if (rows.length > 1) throw new StudentProfileError(409, 'STUDENT_PROFILE_AMBIGUOUS', 'This student profile needs staff review.');
     const row = rows[0];
     if (String(row.user_status).toLowerCase() !== 'active' || String(row.student_status).toLowerCase() !== 'active') return null;
-    return profileFromRow(row);
+    return { ...profileFromRow(row), studentProfileId: row.student_id };
+}
+
+async function getStudentIdentityRows(suppliedConnection = null) {
+    const query = `SELECT sp.id, sp.roll_number, sp.normalized_roll_number, sp.personal_email,
+                          u.normalized_email, u.full_name, b.name AS branch_name
+                   FROM student_profiles sp
+                   LEFT JOIN users u ON u.id = sp.user_id
+                   LEFT JOIN branches b ON b.id = sp.branch_id`;
+    const [rows] = suppliedConnection
+        ? await suppliedConnection.execute(query)
+        : await mysqlPool.query(query);
+    return rows;
 }
 
 async function writeAudit(connection, row, action, requestId, details) {
@@ -159,4 +171,4 @@ async function saveDocument({ email, docType, url, requestId }, suppliedConnecti
     }
 }
 
-module.exports = { StudentProfileError, getStudentByEmail, saveDocument, updateProfile };
+module.exports = { StudentProfileError, getStudentByEmail, getStudentIdentityRows, saveDocument, updateProfile };

@@ -24,6 +24,8 @@
     "db:check-student-drives": "node scripts/check-mysql-student-drives.js",
     "db:check-applications": "node scripts/check-mysql-applications.js",
     "db:migrate": "node scripts/migrate-mysql.js",
+    "db:plan-sheet-tables": "node ../database/scripts/rebuild-per-sheet-tables.js",
+    "db:apply-sheet-tables": "node ../database/scripts/rebuild-per-sheet-tables.js --apply",
     "db:import-sheets": "node ../database/scripts/import-sheet-snapshots.js --apply",
     "db:verify-sheets": "node scripts/verify-sheet-snapshot.js",
     "db:verify-sheet-value-fidelity": "node ../database/scripts/verify-sheet-value-fidelity.js",

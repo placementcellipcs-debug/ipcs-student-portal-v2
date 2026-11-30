@@ -36,6 +36,18 @@ const ROOM_GAME_NAMES = {
     'zombie-survival': 'Top-Down Zombie Survival', 'burger-assembly': 'Burger Assembly Line',
     'air-hockey': 'Air Hockey Micro', 'minecart-runner': 'Mine Cart Rail Balance',
 };
+class GamePalStudentError extends Error {
+    constructor(status, code, message) {
+        super(message);
+        this.status = status;
+        this.code = code;
+    }
+}
+
+function respondWithGamePalError(res, error) {
+    return res.status(error.status).json({ success: false, message: error.message, code: error.code });
+}
+
 const text = value => String(value ?? '').normalize('NFKC').trim();
 const emailOf = value => text(value).toLowerCase();
 const id = () => crypto.randomUUID();
@@ -94,10 +106,14 @@ async function findStudent(email, connection = mysqlPool.getPool()) {
                 sp.roll_number, b.name AS branch_name
            FROM users u JOIN student_profiles sp ON sp.user_id = u.id
            LEFT JOIN branches b ON b.id = sp.branch_id
-          WHERE u.normalized_email = ? AND u.role = 'student' AND u.status = 'active'
-          LIMIT 1`,
+          WHERE u.normalized_email = ? AND u.role = 'student'
+            AND u.status = 'active' AND sp.status = 'active'
+          LIMIT 2`,
         [emailOf(email)],
     );
+    if (rows.length > 1) {
+        throw new GamePalStudentError(409, 'STUDENT_PROFILE_AMBIGUOUS', 'Your student profile needs staff review before using GamePal.');
+    }
     return rows[0] || null;
 }
 
@@ -168,25 +184,27 @@ async function createGroupRoom(req, res) {
     try {
         const room = await mysqlPool.withTransaction(async connection => {
             const student = await findStudent(creatorEmail, connection);
+            if (!student) throw new GamePalStudentError(403, 'STUDENT_PROFILE_REQUIRED', 'Only an active IPCS student account can create a GamePal room.');
             const [existingRows] = await connection.execute('SELECT room_code FROM gamepal_rooms');
             const code = generateRoomCode(new Set(existingRows.map(row => row.room_code)));
             const now = new Date();
             const deadline = new Date(now.getTime() + 5 * 60 * 1000);
-            const name = student?.full_name || text(req.user?.name) || 'Student';
+            const name = student.full_name || text(req.user?.name) || 'Student';
             await connection.execute(
                 `INSERT INTO gamepal_rooms
                     (room_code, created_at, join_deadline, game_id, game_name, creator_email, creator_student_id,
                      creator_name, status, max_players, source_key, source_tab, source_record_key)
                  VALUES (?, UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?, 'Waiting', 0, 'portal', 'live', ?)`,
-                [code, deadline, gameId, gameName, creatorEmail, student?.student_id || null, name, liveKey()],
+                [code, deadline, gameId, gameName, creatorEmail, student.student_id, name, liveKey()],
             );
-            const member = { email: creatorEmail, studentId: student?.student_id || null, name, joinedAt: now, score: null, accuracy: null };
+            const member = { email: creatorEmail, studentId: student.student_id, name, joinedAt: now, score: null, accuracy: null };
             await writeMember(connection, code, member);
             return { code, createdAt: formatDateTimeIndia(now), joinDeadline: formatDateTimeIndia(deadline), startedAt: '', finishedAt: '', gameId, gameName, creatorEmail, creatorName: name, status: 'Waiting', maxPlayers: 0, participants: [member] };
         });
         return res.status(201).json({ success: true, room: publicRoom(room) });
     } catch (error) {
         console.error('GamePal group room create failed:', error.message);
+        if (error instanceof GamePalStudentError) return respondWithGamePalError(res, error);
         return res.status(503).json({ success: false, message: 'Could not create this game room right now.' });
     }
 }
@@ -220,6 +238,7 @@ async function joinGroupRoom(req, res) {
         return res.status(result.status).json(result.body);
     } catch (error) {
         console.error('GamePal group room join failed:', error.message);
+        if (error instanceof GamePalStudentError) return respondWithGamePalError(res, error);
         return res.status(503).json({ success: false, message: 'Could not join this game room right now.' });
     }
 }
@@ -333,6 +352,7 @@ async function createFriendChallenge(req, res) {
     try {
         const creator = await findStudent(creatorEmail);
         const opponent = await findStudent(opponentEmail);
+        if (!creator) return res.status(403).json({ success: false, message: 'Only an active IPCS student account can create a challenge.' });
         if (!opponent) return res.status(404).json({ success: false, message: 'No IPCS student account was found for that email.' });
         const now = new Date();
         const challengeCode = `GP-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
@@ -342,17 +362,18 @@ async function createFriendChallenge(req, res) {
                  creator_name, opponent_email, opponent_student_id, opponent_name, status,
                  source_key, source_tab, source_record_key)
              VALUES (?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP(), ?, ?, ?, ?, ?, ?, ?, ?, 'Waiting for friend', 'portal', 'live', ?)`,
-            [id(), challengeCode, gameId, gameName, creatorEmail, creator?.student_id || null,
-                creator?.full_name || text(req.user?.name) || 'Student', opponentEmail, opponent.student_id,
+            [id(), challengeCode, gameId, gameName, creatorEmail, creator.student_id,
+                creator.full_name || text(req.user?.name) || 'Student', opponentEmail, opponent.student_id,
                 opponent.full_name || 'Student', liveKey()],
         );
         return res.status(201).json({ success: true, challenge: {
             id: challengeCode, createdAt: formatDateTimeIndia(now), gameId, gameName, creatorEmail,
-            creatorName: creator?.full_name || text(req.user?.name) || 'Student', opponentEmail,
+            creatorName: creator.full_name || text(req.user?.name) || 'Student', opponentEmail,
             opponentName: opponent.full_name || 'Student', creatorScore: null, opponentScore: null, status: 'Waiting for friend',
         } });
     } catch (error) {
         console.error('GamePal friend challenge create failed:', error.message);
+        if (error instanceof GamePalStudentError) return respondWithGamePalError(res, error);
         return res.status(503).json({ success: false, message: 'Could not create this challenge right now.' });
     }
 }
@@ -398,7 +419,7 @@ async function submitFriendChallengeScore(req, res) {
 }
 
 async function getGamePalDashboard(req, res) {
-    const email = emailOf(req.user?.email || req.body?.email);
+    const email = emailOf(req.user?.email);
     if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
     try {
         const [[storedStats]] = await mysqlPool.query('SELECT * FROM gamepal_student_stats WHERE email = ? LIMIT 1', [email]);
@@ -460,7 +481,7 @@ async function getGamePalDashboard(req, res) {
 }
 
 async function submitGameSession(req, res) {
-    const email = emailOf(req.user?.email || req.body?.email);
+    const email = emailOf(req.user?.email);
     const { gameName, category } = req.body || {};
     const score = Number(req.body?.score);
     const accuracy = Number(req.body?.accuracy);
@@ -473,9 +494,10 @@ async function submitGameSession(req, res) {
     try {
         const result = await mysqlPool.withTransaction(async connection => {
             const student = await findStudent(email, connection);
-            const name = student?.full_name || text(req.body?.name) || 'Student';
-            const rollNumber = student?.roll_number || text(req.body?.rollNo) || 'N/A';
-            const branchName = student?.branch_name || text(req.body?.branch) || 'Bangalore';
+            if (!student) throw new GamePalStudentError(403, 'STUDENT_PROFILE_REQUIRED', 'An active IPCS student profile is required to save GamePal results.');
+            const name = student.full_name || 'Student';
+            const rollNumber = student.roll_number || '';
+            const branchName = student.branch_name || '';
             const now = new Date();
             const today = sqlToday(now);
             const yesterday = sqlYesterday();
@@ -485,7 +507,7 @@ async function submitGameSession(req, res) {
                     (id, student_id, email, roll_number, student_name, game_name, category, score, accuracy,
                      time_seconds, occurred_at, source_key, source_tab, source_record_key)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), 'portal', 'live', ?)`,
-                [id(), student?.student_id || null, email, rollNumber, name, text(gameName).slice(0, 120),
+                [id(), student.student_id, email, rollNumber, name, text(gameName).slice(0, 120),
                     text(category).slice(0, 80) || null, Math.round(score), Math.round(accuracy), Math.round(timeSeconds), sourceRecordKey],
             );
             const [statsRows] = await connection.execute('SELECT * FROM gamepal_student_stats WHERE email = ? FOR UPDATE', [email]);
@@ -517,7 +539,7 @@ async function submitGameSession(req, res) {
                     flexibility_score = VALUES(flexibility_score), speed_score = VALUES(speed_score),
                     current_streak = VALUES(current_streak), last_played_date = VALUES(last_played_date),
                     source_key = 'portal', source_tab = 'live', source_record_key = VALUES(source_record_key), metadata = VALUES(metadata)`,
-                [statId, student?.student_id || null, email, name, rollNumber, branchName, overall,
+                [statId, student.student_id, email, name, rollNumber, branchName, overall,
                     ...newScores, streak, today, email, JSON.stringify({ source: 'live_game_session' })],
             );
             return { overall, streak };
@@ -525,6 +547,7 @@ async function submitGameSession(req, res) {
         return res.status(200).json({ success: true, overallScore: result.overall, streak: result.streak });
     } catch (error) {
         console.error('GamePal Submission Error:', error.message);
+        if (error instanceof GamePalStudentError) return respondWithGamePalError(res, error);
         return res.status(500).json({ success: false, message: 'Failed to record session.' });
     }
 }
@@ -584,5 +607,5 @@ async function getGamePalHistory(req, res) {
 module.exports = {
     getGamePalDashboard, submitGameSession, getGamePalLeaderboard, getGamePalHistory,
     getFriendChallenges, createFriendChallenge, submitFriendChallengeScore,
-    getGroupRooms, createGroupRoom, joinGroupRoom, startGroupRoom, submitGroupRoomScore,
+    getGroupRooms, createGroupRoom, joinGroupRoom, startGroupRoom, submitGroupRoomScore, findStudent,
 };

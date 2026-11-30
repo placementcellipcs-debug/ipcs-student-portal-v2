@@ -37,11 +37,12 @@ const getSessionVersion = async (email, cacheSeconds = 5) => {
             `SELECT u.session_version FROM users u
              JOIN student_profiles sp ON sp.user_id = u.id
              WHERE u.normalized_email = ? AND u.role = 'student'
-               AND u.status = 'active' AND sp.status <> 'inactive'
-             LIMIT 1`,
+               AND u.status = 'active' AND sp.status = 'active'
+             LIMIT 2`,
             [cleanEmail(email)],
         );
-        return rows.length ? String(rows[0].session_version || '0') : '';
+        // Never bind a session to an arbitrary row when an email is duplicated.
+        return rows.length === 1 ? String(rows[0].session_version || '0') : '';
     }
     await ensureSessionSheet();
     const rows = await DatabaseService.getSheetData(`${SESSION_SHEET}!A:C`, cacheSeconds);

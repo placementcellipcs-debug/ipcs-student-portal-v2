@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { profileFromRow, registrationFields, StudentAuthError } = require('../services/mysqlStudentAuthService');
+const { createPasswordReset, loginStudent, profileFromRow, registrationFields, StudentAuthError } = require('../services/mysqlStudentAuthService');
 
 test('student sign-in response maps the actual imported Data sheet headers', () => {
     const result = profileFromRow({
@@ -80,4 +80,37 @@ test('student-auth errors carry stable HTTP status and API code', () => {
     const error = new StudentAuthError(409, 'ACCOUNT_ALREADY_EXISTS', 'Account exists.');
     assert.equal(error.status, 409);
     assert.equal(error.code, 'ACCOUNT_ALREADY_EXISTS');
+});
+
+test('student sign-in fails closed when an email resolves to multiple profiles', async () => {
+    const row = { user_status: 'active', student_status: 'active' };
+    const connection = {
+        async execute(sql) {
+            assert.match(sql, /LIMIT 2/);
+            return [[row, row]];
+        },
+    };
+    await assert.rejects(
+        loginStudent({ email: 'student@example.invalid', password: 'not checked', connection }),
+        error => error instanceof StudentAuthError && error.status === 409 && error.code === 'ACCOUNT_AMBIGUOUS',
+    );
+});
+
+test('password reset does not create a token for an ambiguous student identity', async () => {
+    let statements = 0;
+    const connection = {
+        async execute(sql) {
+            statements += 1;
+            assert.match(sql, /LIMIT 2 FOR UPDATE/);
+            return [[{ id: 'user-1' }, { id: 'user-2' }]];
+        },
+    };
+    const result = await createPasswordReset({
+        email: 'student@example.invalid',
+        tokenHash: 'unused-token-hash',
+        expiresAt: new Date('2026-12-01T00:00:00.000Z'),
+        connection,
+    });
+    assert.equal(result, null);
+    assert.equal(statements, 1);
 });

@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const mysqlPool = require('../config/mysqlPool');
+const { normalizeDriveId, generatedDriveId, getEventDriveIds, buildUniqueEventIdIndex } = require('../utils/driveId');
 
 const normalize = value => String(value ?? '').normalize('NFKC').trim().toLocaleLowerCase('en-US').replace(/\s+/g, ' ');
 const clean = value => String(value ?? '').normalize('NFKC').trim();
@@ -90,8 +91,13 @@ async function main() {
 
         const events = eventRows.map(({ rowNumber, fields }) => {
             const sourceKey = `Event:${rowNumber}`;
-            const rawId = getField(fields, 'Drive ID', 'Event_ID', 'Event ID', 'ID');
-            const eventId = rawId || `EVENT-${rowNumber}`;
+            const sourceDriveId = normalizeDriveId(getField(fields, 'Drive ID'));
+            const sourceEventId = normalizeDriveId(getField(fields, 'Event_ID', 'Event ID', 'ID'));
+            const formulaDriveId = generatedDriveId(rowNumber);
+            const { canonicalId: eventId, aliases } = getEventDriveIds({
+                driveId: sourceDriveId,
+                eventId: sourceEventId,
+            }, rowNumber);
             const title = getField(fields, 'Title', 'Event Title') || getField(fields, 'Event', 'Event Type') || `Event ${rowNumber}`;
             const statusText = normalize(getField(fields, 'Status'));
             const status = /inactive|cancel|closed|disabled|deleted/.test(statusText) ? 'closed' : 'open';
@@ -101,6 +107,10 @@ async function main() {
                 sourceKey,
                 rowNumber,
                 eventId,
+                aliases,
+                sourceDriveId,
+                sourceEventId,
+                formulaDriveId: sourceDriveId ? '' : formulaDriveId,
                 title: title.slice(0, 240),
                 companyName: getField(fields, 'Company Name', 'Company') || null,
                 startsAt,
@@ -110,24 +120,38 @@ async function main() {
             };
         });
         const eventIdCounts = new Map();
-        for (const event of events) eventIdCounts.set(normalize(event.eventId), (eventIdCounts.get(normalize(event.eventId)) || 0) + 1);
-        const eventByExternalId = new Map(events.filter(event => eventIdCounts.get(normalize(event.eventId)) === 1).map(event => [normalize(event.eventId), event]));
+        for (const event of events) for (const alias of event.aliases) {
+            const key = normalizeDriveId(alias);
+            eventIdCounts.set(key, (eventIdCounts.get(key) || 0) + 1);
+        }
+        const eventByExternalId = buildUniqueEventIdIndex(events);
 
         const responses = responseRows.map(({ rowNumber, fields }) => {
             const email = normalize(getField(fields, 'Mail ID', 'Email'));
-            const sourceDriveId = getField(fields, 'Drive ID', 'Drive ID / Event ID');
-            const event = eventByExternalId.get(normalize(sourceDriveId));
+            const sourceDriveId = normalizeDriveId(getField(fields, 'Drive ID', 'Drive ID / Event ID'));
+            const event = eventByExternalId.get(sourceDriveId);
             return {
                 rowNumber,
                 email,
                 studentId: studentByEmail.get(email) || null,
+                sourceDriveId,
                 event,
+                eventMatchMethod: !event ? ''
+                    : sourceDriveId === event.sourceDriveId && event.sourceDriveId ? 'explicit_drive_id'
+                        : sourceDriveId === event.formulaDriveId && event.formulaDriveId ? 'generated_from_event_row'
+                            : sourceDriveId === event.sourceEventId && event.sourceEventId ? 'event_id_alias'
+                                : 'canonical_drive_id',
                 status: getField(fields, 'Status') || 'Registered',
                 registeredAt: parseDateTime(getField(fields, 'Registed Date & Time', 'Registered Date & Time', 'Registered At')),
                 metadata: JSON.stringify({ source: 'shared_placement:Drive_Registration', sourceRow: rowNumber, fields }),
             };
         });
         const valid = responses.filter(row => row.studentId && row.event);
+        const eventAliasCounts = new Map();
+        for (const event of events) for (const alias of event.aliases) {
+            const key = normalizeDriveId(alias);
+            if (key) eventAliasCounts.set(key, (eventAliasCounts.get(key) || 0) + 1);
+        }
         const latestByPair = new Map();
         for (const row of valid) latestByPair.set(`${row.event.id}:${row.studentId}`, row);
         const deduplicated = [...latestByPair.values()];
@@ -136,9 +160,18 @@ async function main() {
             eventRows: eventRows.length,
             eventsWithExternalId: events.filter(row => row.eventId).length,
             duplicateExternalEventIds: [...eventIdCounts.values()].filter(count => count > 1).reduce((sum, count) => sum + count, 0),
+            eventIdsRecoveredFromSheetRowFormula: events.filter(row => row.formulaDriveId).length,
             driveResponseRows: responseRows.length,
             responsesLinkedToUniqueStudentAndDrive: valid.length,
             responsesUnlinkedOrAmbiguous: responses.length - valid.length,
+            responsesWithMissingStudentEmail: responses.filter(row => !row.email).length,
+            responsesWithUnknownStudentEmail: responses.filter(row => row.email && !row.studentId).length,
+            responsesWithMissingDriveId: responses.filter(row => !row.sourceDriveId).length,
+            responsesWithUnknownDriveId: responses.filter(row => row.sourceDriveId && !eventAliasCounts.has(row.sourceDriveId)).length,
+            responsesWithAmbiguousDriveId: responses.filter(row => row.sourceDriveId && eventAliasCounts.get(row.sourceDriveId) > 1).length,
+            responsesMatchedByExplicitDriveId: valid.filter(row => row.eventMatchMethod === 'explicit_drive_id').length,
+            responsesMatchedByGeneratedDriveId: valid.filter(row => row.eventMatchMethod === 'generated_from_event_row').length,
+            responsesMatchedThroughEventIdAlias: valid.filter(row => row.eventMatchMethod === 'event_id_alias').length,
             duplicateStudentDriveResponsesReducedToLatestCurrentState: valid.length - deduplicated.length,
         };
         if (!apply) {

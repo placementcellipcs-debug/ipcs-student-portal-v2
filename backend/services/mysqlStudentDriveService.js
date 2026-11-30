@@ -1,5 +1,8 @@
 const crypto = require('crypto');
 const mysqlPool = require('../config/mysqlPool');
+const { normalizeDriveId } = require('../utils/driveId');
+const { branchMatches } = require('../utils/branchMatching');
+const { normalizeCourse, courseMatchesAccess } = require('./courseService');
 
 const text = value => String(value ?? '').normalize('NFKC').trim();
 const normalized = value => text(value).toLocaleLowerCase('en-US').replace(/\s+/g, ' ');
@@ -80,16 +83,11 @@ function isPast(fields, now = new Date()) {
     return now.getTime() > instant;
 }
 
-function branchMatches(value, branch) {
-    const target = normalized(branch).replace(/\s+branch(?:\s+campus)?$/i, '');
-    if (!target) return false;
-    const items = text(value).split(/[,;|\n]+/).map(item => normalized(item).replace(/\s+branch(?:\s+campus)?$/i, '')).filter(Boolean);
-    return !items.length || items.some(item => ['all', 'all branches', 'all campuses', 'all branch'].includes(item) || item === target);
-}
-
 function courseMatches(value, studentCourses) {
-    const courseItems = text(value).split(/[,;|\n]+/).map(normalized).filter(Boolean);
-    return courseItems.some(item => ['all', 'all courses', 'all students'].includes(item) || studentCourses.has(item));
+    // A missing Course cell is unknown and must fail closed. Staff can use an
+    // explicit all-course value when a drive is intended for every student.
+    if (!text(value)) return false;
+    return courseMatchesAccess(value, studentCourses, { allowAll: true });
 }
 
 function eventView(row) {
@@ -98,10 +96,12 @@ function eventView(row) {
     return {
         row,
         fields,
-        eventId: text(metadata.externalEventId) || row.id,
+        eventId: normalizeDriveId(metadata.externalEventId) || row.id,
         date: field(fields, 'Date of the Event', 'Date', 'Event Date') || 'TBA',
         time: field(fields, 'Time of the Event', 'Time', 'Event Time'),
-        branch: field(fields, 'Branch') || 'All',
+        // Preserve blank as unknown so branchMatches fails closed. Only an
+        // explicit "All Branches" audience should reach every student.
+        branch: field(fields, 'Branch'),
         course: field(fields, 'Course'),
         type: field(fields, 'Event', 'Event Type', 'Type') || 'GENERAL',
         title: field(fields, 'Title', 'Event Title') || 'Event',
@@ -132,10 +132,10 @@ async function loadStudentContext(connection, email) {
         throw new StudentDriveError(403, 'STUDENT_INACTIVE', 'This student account is inactive. Contact IPCS support.');
     }
     const fields = parseJson(student.profile_metadata).fields || {};
-    const courseSet = new Set([normalized(student.course_name), normalized(student.course_category)].filter(Boolean));
+    const courseSet = new Set([normalizeCourse(student.course_name), normalizeCourse(student.course_category)].filter(Boolean));
     if (student.course_category) {
-        const [courses] = await connection.execute('SELECT normalized_name FROM courses WHERE category = ? AND active = 1', [student.course_category]);
-        for (const row of courses) courseSet.add(normalized(row.normalized_name));
+        const [courses] = await connection.execute('SELECT name, normalized_name FROM courses WHERE category = ? AND active = 1', [student.course_category]);
+        for (const row of courses) courseSet.add(normalizeCourse(row.name || row.normalized_name));
     }
     return {
         ...student,
@@ -217,7 +217,7 @@ async function submitDriveResponse({ email, driveId, status, requestId, connecti
     if (!['Registered', 'Not Attending', 'Maybe', 'Not Interested'].includes(normalizedStatus)) {
         throw new StudentDriveError(400, 'INVALID_DRIVE_RESPONSE', 'Select a valid drive response.');
     }
-    const requestedId = text(driveId);
+    const requestedId = normalizeDriveId(driveId);
     if (!requestedId) throw new StudentDriveError(400, 'DRIVE_ID_REQUIRED', 'Select a placement drive.');
     const ownsConnection = !suppliedConnection;
     const connection = suppliedConnection || await mysqlPool.getPool().getConnection();
@@ -225,7 +225,7 @@ async function submitDriveResponse({ email, driveId, status, requestId, connecti
         if (ownsConnection) await connection.beginTransaction();
         const student = await loadStudentContext(connection, email);
         const drives = await getDrivesForStudent(connection, student);
-        const matches = drives.filter(event => event.eventId === requestedId && /placement\s*drive/i.test(event.type));
+        const matches = drives.filter(event => normalizeDriveId(event.eventId) === requestedId && /placement\s*drive/i.test(event.type));
         if (!matches.length) throw new StudentDriveError(404, 'DRIVE_NOT_FOUND', 'This placement drive is no longer available.');
         if (matches.length > 1) throw new StudentDriveError(409, 'DRIVE_ID_AMBIGUOUS', 'This drive ID needs staff review before a response can be recorded.');
         const event = matches[0];
@@ -282,4 +282,4 @@ async function submitDriveResponse({ email, driveId, status, requestId, connecti
     }
 }
 
-module.exports = { StudentDriveError, getDriveAlerts, getStudentDriveData, submitDriveResponse };
+module.exports = { StudentDriveError, courseMatches, getDriveAlerts, getStudentDriveData, submitDriveResponse };

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
 import { formatPortalDate, formatPortalDateTime } from '../../utils/portalDate';
+import { getPortalLocation, getPortalLocationErrorMessage } from '../../utils/portalLocation';
 
 const formatDate = (value) => {
   if (!value) return 'Date not available';
@@ -15,6 +16,7 @@ export default function StudentDiary() {
   const [loadError, setLoadError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [gps, setGps] = useState(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsMessage, setGpsMessage] = useState('Capture your location at the branch to mark attendance.');
   const [status, setStatus] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -46,22 +48,22 @@ export default function StudentDiary() {
     };
   }, [loadDiary, user?.email, reloadKey]);
 
-  const captureLocation = () => {
+  const captureLocation = async () => {
+    if (gpsLoading || saving) return;
     setStatus(null);
-    if (!navigator.geolocation) {
-      setGpsMessage('Location is not supported by this device or browser.');
-      return;
-    }
     setGpsMessage('Checking your current location…');
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const coordinates = { latitude: position.coords.latitude, longitude: position.coords.longitude };
-        setGps(coordinates);
-        setGpsMessage(`Location captured (${coordinates.latitude.toFixed(5)}, ${coordinates.longitude.toFixed(5)}).`);
-      },
-      (error) => setGpsMessage(error.code === 1 ? 'Location permission was denied. Allow location access and retry.' : 'Could not get your location. Move to an open area and retry.'),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-    );
+    setGpsLoading(true);
+    try {
+      const coordinates = await getPortalLocation();
+      setGps(coordinates);
+      const accuracy = coordinates.accuracy ? `, accuracy about ±${Math.round(coordinates.accuracy)} m` : '';
+      setGpsMessage(`Location captured (${coordinates.latitude.toFixed(5)}, ${coordinates.longitude.toFixed(5)}${accuracy}).`);
+    } catch (error) {
+      setGps(null);
+      setGpsMessage(getPortalLocationErrorMessage(error));
+    } finally {
+      setGpsLoading(false);
+    }
   };
 
   const markAttendance = async (event) => {
@@ -70,7 +72,10 @@ export default function StudentDiary() {
     setSaving(true);
     setStatus({ type: 'info', message: 'Verifying branch location and saving attendance…' });
     try {
-      const response = await api.post('/api/dashboard/student-diary/attendance', gps);
+      const response = await api.post('/api/dashboard/student-diary/attendance', {
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+      }, { timeout: 30000 });
       setStatus({ type: 'success', message: response.data.message || 'Attendance marked successfully.' });
       setGps(null);
       await loadDiary();
@@ -126,8 +131,8 @@ export default function StudentDiary() {
             <div className="diary-already-marked"><i className="ph-fill ph-check-circle" aria-hidden="true"></i><div><strong>You’re marked present</strong><span>{formatDate(diary.today)} · Class attendance saved</span></div></div>
           ) : (
             <form onSubmit={markAttendance}>
-              <button className={`diary-location-button ${gps ? 'captured' : ''}`} type="button" onClick={captureLocation}><i className={`ph ${gps ? 'ph-check-circle' : 'ph-crosshair'}`} aria-hidden="true"></i><span>{gps ? 'Location captured' : 'Verify branch location'}</span><i className="ph ph-arrow-right" aria-hidden="true"></i></button>
-              <p className="diary-location-message">{gpsMessage}</p>
+              <button className={`diary-location-button ${gps ? 'captured' : ''}`} type="button" onClick={captureLocation} disabled={gpsLoading || saving} aria-busy={gpsLoading}><i className={`ph ${gpsLoading ? 'ph-spinner-gap animate-spin' : gps ? 'ph-check-circle' : 'ph-crosshair'}`} aria-hidden="true"></i><span>{gpsLoading ? 'Checking location…' : gps ? 'Location captured' : 'Verify branch location'}</span><i className="ph ph-arrow-right" aria-hidden="true"></i></button>
+              <p className="diary-location-message" role="status" aria-live="polite">{gpsMessage}</p>
               <button type="submit" className="btn-action diary-submit-button" disabled={!gps || saving}>{saving ? 'Saving attendance…' : 'Mark present'}</button>
               <p className="diary-privacy-note">Your location is checked against the branch coordinates and stored with this attendance entry.</p>
             </form>

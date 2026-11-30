@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
 import DriveImage from '../../components/ui/DriveImage';
@@ -10,6 +10,7 @@ export default function HelpCenter() {
   const [issueDetails, setIssueDetails] = useState('');
   const [issueStatus, setIssueStatus] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
   const [history, setHistory] = useState({ loading: true, error: '', items: [] });
   const tpo = dashboardData?.tpoInfo || {};
   const tpoName = tpo.name || tpo['TPO Name'] || 'Placement Officer';
@@ -23,7 +24,7 @@ export default function HelpCenter() {
   const loadIssues = useCallback(async () => {
     setHistory((current) => ({ ...current, loading: true, error: '' }));
     try {
-      const response = await api.get('/api/dashboard/support/issues');
+      const response = await api.get('/api/dashboard/support/issues', { timeout: 30000 });
       if (!response.data?.success) throw new Error(response.data?.message || 'Your request history could not be loaded.');
       setHistory({ loading: false, error: '', items: response.data.issues || [] });
     } catch (error) {
@@ -44,24 +45,21 @@ export default function HelpCenter() {
 
   const submitIssue = async (event) => {
     event.preventDefault();
+    if (submitLock.current) return;
     const details = issueDetails.trim();
     if (details.length < 10) {
       setIssueStatus({ type: 'error', message: 'Please describe the issue in at least 10 characters.' });
       return;
     }
 
+    submitLock.current = true;
     setSubmitting(true);
     setIssueStatus({ type: 'info', message: 'Sending your request to the placement team…' });
     try {
       const response = await api.post('/api/dashboard/support/issue', {
-        email: user.email,
-        name: user.name,
-        phone: user.phone,
-        rollNo: user.rollNo,
-        branch: user.branch,
-        course: user.course,
         issueDetails: details,
-      });
+      }, { timeout: 30000 });
+      if (!response.data?.success) throw new Error(response.data?.message || 'Your request could not be saved. Please try again.');
       const ticketId = response.data.ticketId;
       setIssueStatus({ type: 'success', message: `${response.data.message || 'Your request was sent successfully.'}${ticketId ? ` Reference: ${ticketId}.` : ''}` });
       setIssueDetails('');
@@ -69,6 +67,7 @@ export default function HelpCenter() {
     } catch (error) {
       setIssueStatus({ type: 'error', message: error.response?.data?.message || 'Your request could not be sent. Please try again.' });
     } finally {
+      submitLock.current = false;
       setSubmitting(false);
     }
   };
@@ -109,7 +108,7 @@ export default function HelpCenter() {
         <section className="portal-panel help-form-panel" id="request-help" aria-labelledby="request-help-title">
           <div className="panel-heading">
             <span className="panel-heading-icon"><i className="ph ph-headset" aria-hidden="true"></i></span>
-            <div><h2 id="request-help-title">Request help</h2><p>Your report will be forwarded to the placement team.</p></div>
+            <div><h2 id="request-help-title">Request help</h2><p>Save a request and track the placement team’s review here.</p></div>
           </div>
           <form onSubmit={submitIssue}>
             <div className="form-group">
@@ -123,7 +122,7 @@ export default function HelpCenter() {
         </section>
       </div>
 
-      <section className="portal-panel support-history-panel" aria-labelledby="support-history-title">
+      <section className="portal-panel support-history-panel" id="request-history" aria-labelledby="support-history-title">
         <div className="panel-heading panel-heading-with-link">
           <div><p className="eyebrow">Your requests</p><h2 id="support-history-title">Help request history</h2></div>
           <button type="button" className="btn-cancel" onClick={() => void loadIssues()} disabled={history.loading}>{history.loading ? 'Refreshing…' : 'Refresh'}</button>

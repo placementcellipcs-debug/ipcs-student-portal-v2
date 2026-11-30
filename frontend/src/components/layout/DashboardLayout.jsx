@@ -6,6 +6,7 @@ import DriveImage from '../ui/DriveImage';
 import ModalPortal from '../ui/ModalPortal';
 import ipcsGlobalLogo from '../../assets/ipcs-global-logo.png';
 import { formatPortalDate, formatPortalTime, isEventPast } from '../../utils/portalDate';
+import { normalizeDriveId } from '../../utils/driveId';
 
 const COVER_BANNER_URL = 'https://lh3.googleusercontent.com/d/1eiP135HOsuG3MEaEplNblmcLewjnKXp6';
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -28,7 +29,7 @@ const photoCacheVersion = (photoUrl) => {
   }
 };
 
-const eventKey = (event) => String(event.id || event['Drive ID'] || event.driveId || `${event.title || event.Title || 'event'}-${event.date || event['Date of the Event'] || ''}`);
+const eventKey = (event) => normalizeDriveId(event.id || event['Drive ID'] || event.driveId) || `${event.title || event.Title || 'event'}-${event.date || event['Date of the Event'] || ''}`;
 const eventTitle = (event) => event.title || event.Title || 'Upcoming IPCS event';
 const eventDateLabel = (event) => {
   return formatPortalDate(event.date || event['Date of the Event']) || 'Date to be announced';
@@ -183,12 +184,7 @@ export default function DashboardLayout() {
     let cancelled = false;
     const refreshDashboardData = async () => {
       try {
-        const response = await api.post('/api/dashboard/data', {
-          email: user.email,
-          branch: user.branch,
-          course: user.course,
-          joiningDate: user.joiningDate,
-        });
+        const response = await api.post('/api/dashboard/data', {}, { timeout: 30000 });
         if (cancelled) return;
         if (!response.data.success) throw new Error(response.data?.message || 'Student dashboard data could not be loaded.');
 
@@ -307,7 +303,7 @@ export default function DashboardLayout() {
       try {
         const response = await api.get('/api/dashboard/drive-alerts');
         if (cancelled || !response.data.success) return;
-        const responses = response.data.driveRSVPs || [];
+        const responses = (response.data.driveRSVPs || []).map((item) => ({ ...item, driveId: normalizeDriveId(item.driveId) }));
         const snoozeKey = `talentino_drive_snoozes_${user.email}`;
         const savedSnoozes = readLocalValue(snoozeKey, null);
         const snoozes = savedSnoozes && typeof savedSnoozes === 'object' ? savedSnoozes : {};
@@ -315,7 +311,7 @@ export default function DashboardLayout() {
         setDashboardData((previous) => previous ? { ...previous, driveRSVPs: responses } : previous);
         const nextDrive = (response.data.drives || []).find((event) => {
           const id = eventKey(event);
-          const alreadyResponded = responses.some((item) => String(item.driveId) === id) || Boolean(localResponses[id]);
+          const alreadyResponded = responses.some((item) => normalizeDriveId(item.driveId) === id) || Boolean(localResponses[id]);
           const snoozedRecently = Date.now() - Number(snoozes[id] || 0) < 60 * 60 * 1000;
           return !alreadyResponded && !snoozedRecently;
         });
@@ -523,7 +519,7 @@ export default function DashboardLayout() {
               <span>Back to dashboard</span>
             </Link>
           )}
-          <Outlet context={{ user, setUser, theme, toggleTheme, accent, setAccent, dashboardData, dashboardDataLoading, dashboardDataError, retryDashboardData, canInstallApp: Boolean(installPrompt), installApp, isAppInstalled, isIOS }} />
+          <Outlet context={{ user, setUser, theme, toggleTheme, accent, setAccent, dashboardData, dashboardDataLoading, dashboardDataError, retryDashboardData, canInstallApp: Boolean(installPrompt), installApp, isAppInstalled, isIOS, isNativeApp }} />
         </div>
       </main>
 

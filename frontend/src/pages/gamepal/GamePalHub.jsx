@@ -95,12 +95,19 @@ export default function GamePalHub() {
   const { user } = useOutletContext();
   const [stats, setStats] = useState(null);
   const [recentSessions, setRecentSessions] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(() => Boolean(user?.email));
+  const [historyError, setHistoryError] = useState('');
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [friendChallenges, setFriendChallenges] = useState([]);
+  const [friendChallengesLoading, setFriendChallengesLoading] = useState(false);
+  const [friendChallengesError, setFriendChallengesError] = useState('');
   const [activeChallenge, setActiveChallenge] = useState(null);
   const [activeGame, setActiveGame] = useState(null);
   const [pendingGame, setPendingGame] = useState(null);
   const [activeRoom, setActiveRoom] = useState(null);
   const [groupRooms, setGroupRooms] = useState([]);
+  const [groupRoomsLoading, setGroupRoomsLoading] = useState(false);
+  const [groupRoomsError, setGroupRoomsError] = useState('');
   const [roomGameId, setRoomGameId] = useState(GAMES[0].id);
   const [friendEmail, setFriendEmail] = useState('');
   const [friendGameId, setFriendGameId] = useState(GAMES[0].id);
@@ -113,6 +120,7 @@ export default function GamePalHub() {
   const [selectedGoals, setSelectedGoals] = useState([]);
   const [completedToday, setCompletedToday] = useState([]);
   const [loading, setLoading] = useState(() => Boolean(user?.email));
+  const [dashboardReloadKey, setDashboardReloadKey] = useState(0);
   const [message, setMessage] = useState('');
   const [challengeCelebration, setChallengeCelebration] = useState(null);
   const [lastGameResult, setLastGameResult] = useState(null);
@@ -191,35 +199,63 @@ export default function GamePalHub() {
         if (!cancelled) setMessage(error.response?.data?.message || 'Could not load your GamePal progress.');
       })
       .finally(() => { if (!cancelled) setLoading(false); });
-    api.get('/api/gamepal/history')
-      .then((res) => { if (!cancelled && res.data.success) setRecentSessions(res.data.sessions || []); })
-      .catch(() => { if (!cancelled) setRecentSessions([]); });
     return () => { cancelled = true; };
-  }, [user?.email]);
+  }, [user?.email, dashboardReloadKey]);
+
+  useEffect(() => {
+    if (!user?.email) return undefined;
+    let cancelled = false;
+    api.get('/api/gamepal/history')
+      .then((res) => {
+        if (!res.data?.success) throw new Error(res.data?.message || 'Practice history could not load.');
+        if (!cancelled) setRecentSessions(res.data.sessions || []);
+      })
+      .catch((error) => {
+        if (!cancelled) setHistoryError(error.response?.data?.message || error.message || 'Practice history could not load.');
+      })
+      .finally(() => { if (!cancelled) setHistoryLoading(false); });
+    return () => { cancelled = true; };
+  }, [user?.email, historyReloadKey]);
 
   useEffect(() => {
     if (!user?.email || activeTab !== 'Play with friends' || activeGame) return undefined;
     let cancelled = false;
+    let firstRequest = true;
     const loadChallenges = () => api.get('/api/gamepal/friends')
       .then((res) => {
-        if (!cancelled && res.data.success) {
-          const challenges = res.data.challenges || [];
-          setFriendChallenges(challenges);
-          announceUnseenChallenges(challenges);
-        }
+        if (!res.data?.success) throw new Error(res.data?.message || 'Friend challenges could not load.');
+        if (cancelled) return;
+        const challenges = res.data.challenges || [];
+        setFriendChallenges(challenges);
+        setFriendChallengesError('');
+        announceUnseenChallenges(challenges);
       })
-      .catch((error) => { if (!cancelled) setMessage(error.response?.data?.message || 'Could not load friend challenges.'); });
+      .catch((error) => { if (!cancelled) setFriendChallengesError(error.response?.data?.message || error.message || 'Friend challenges could not load.'); })
+      .finally(() => {
+        if (!cancelled && firstRequest) {
+          firstRequest = false;
+          setFriendChallengesLoading(false);
+        }
+      });
     loadChallenges();
     const interval = window.setInterval(loadChallenges, 30_000);
     return () => { cancelled = true; window.clearInterval(interval); };
   }, [user?.email, activeTab, activeGame, announceUnseenChallenges]);
 
   const refreshFriendChallenges = useCallback(async () => {
-    const response = await api.get('/api/gamepal/friends');
-    if (response.data.success) {
+    setFriendChallengesLoading(true);
+    setFriendChallengesError('');
+    try {
+      const response = await api.get('/api/gamepal/friends');
+      if (!response.data?.success) throw new Error(response.data?.message || 'Friend challenges could not load.');
       const challenges = response.data.challenges || [];
       setFriendChallenges(challenges);
       announceUnseenChallenges(challenges);
+    } catch (error) {
+      setFriendChallengesError(error.response?.data?.message || error.message || 'Friend challenges could not load.');
+      throw error;
+    } finally {
+      setFriendChallengesLoading(false);
     }
   }, [announceUnseenChallenges]);
 
@@ -244,14 +280,21 @@ export default function GamePalHub() {
   }, [seenRoomsKey, user?.email]);
 
   const refreshGroupRooms = useCallback(async () => {
-    const response = await api.get('/api/gamepal/rooms');
-    if (response.data.success) {
+    setGroupRoomsLoading(true);
+    setGroupRoomsError('');
+    try {
+      const response = await api.get('/api/gamepal/rooms');
+      if (!response.data?.success) throw new Error(response.data?.message || 'Game rooms could not load.');
       const rooms = response.data.rooms || [];
       setGroupRooms(rooms);
       for (const room of rooms) if (celebrateGroupRoom(room)) break;
       return rooms;
+    } catch (error) {
+      setGroupRoomsError(error.response?.data?.message || error.message || 'Game rooms could not load.');
+      throw error;
+    } finally {
+      setGroupRoomsLoading(false);
     }
-    return [];
   }, [celebrateGroupRoom]);
 
   const createGroupRoom = async (event) => {
@@ -328,12 +371,15 @@ export default function GamePalHub() {
   useEffect(() => {
     if (!user?.email || activeTab !== 'Play with friends' || activeGame) return undefined;
     let cancelled = false;
+    let firstRequest = true;
     const loadRooms = async () => {
       try {
         const response = await api.get('/api/gamepal/rooms');
-        if (cancelled || !response.data.success) return;
+        if (!response.data?.success) throw new Error(response.data?.message || 'Game rooms could not load.');
+        if (cancelled) return;
         const rooms = response.data.rooms || [];
         setGroupRooms(rooms);
+        setGroupRoomsError('');
         for (const room of rooms) if (celebrateGroupRoom(room)) break;
         const runningRoom = rooms.find((room) => room.status === 'In progress'
           && room.participants?.some((member) => member.email === String(user.email).trim().toLowerCase() && (member.score === null || member.score === undefined)));
@@ -343,7 +389,12 @@ export default function GamePalHub() {
           if (game) openGameRules(game, { room: runningRoom });
         }
       } catch (error) {
-        if (!cancelled) setMessage(error.response?.data?.message || 'Could not refresh your group rooms.');
+        if (!cancelled) setGroupRoomsError(error.response?.data?.message || error.message || 'Game rooms could not load.');
+      } finally {
+        if (!cancelled && firstRequest) {
+          firstRequest = false;
+          setGroupRoomsLoading(false);
+        }
       }
     };
     loadRooms();
@@ -468,7 +519,14 @@ export default function GamePalHub() {
         api.post('/api/gamepal/dashboard', {}), api.get('/api/gamepal/history'),
       ]);
       if (dashboardResult.status === 'fulfilled' && dashboardResult.value.data.success) setStats(dashboardResult.value.data.stats);
-      if (historyResult.status === 'fulfilled' && historyResult.value.data.success) setRecentSessions(historyResult.value.data.sessions || []);
+      if (historyResult.status === 'fulfilled' && historyResult.value.data.success) {
+        setRecentSessions(historyResult.value.data.sessions || []);
+        setHistoryError('');
+      } else {
+        const historyFailure = historyResult.status === 'rejected' ? historyResult.reason : null;
+        setHistoryError(historyFailure?.response?.data?.message || historyFailure?.message || historyResult.value?.data?.message || 'Practice history could not refresh.');
+      }
+      setHistoryLoading(false);
     } catch (error) {
       setMessage(error.response?.data?.message || error.message || 'Your session could not be saved.');
       updateResult({ saving: false, syncNote: 'Score could not be saved. You can still review this run.' });
@@ -485,7 +543,7 @@ export default function GamePalHub() {
   }
 
   if (loading) return <div className="gamepal-loading"><i className="ph ph-spinner animate-spin"></i><span>Preparing your daily workout…</span></div>;
-  if (!stats) return <div className="gamepal-loading error"><i className="ph ph-warning-circle"></i><span>{message || 'GamePal could not load.'}</span><button className="btn-action" onClick={() => window.location.reload()}>Try again</button></div>;
+  if (!stats) return <div className="gamepal-loading error" role="alert"><i className="ph ph-warning-circle"></i><span>{message || 'GamePal could not load.'}</span><button className="btn-action" type="button" onClick={() => { setLoading(true); setMessage(''); setDashboardReloadKey((key) => key + 1); }}>Try again</button></div>;
 
   const hasPhoto = Boolean(user?.photo && user.photo !== 'N/A');
   const overall = Number(stats.overallScore) || 0;
@@ -507,10 +565,10 @@ export default function GamePalHub() {
       </header>
 
       <nav className="gamepal-tabs" aria-label="GamePal sections">
-        {['Today', 'Game library', 'Play with friends', 'Progress'].map((tab) => <button type="button" key={tab} className={activeTab === tab ? 'active' : ''} onClick={() => setActiveTab(tab)}>{tab === 'Today' ? <i className="ph ph-sun"></i> : tab === 'Game library' ? <i className="ph ph-game-controller"></i> : tab === 'Play with friends' ? <i className="ph ph-users-three"></i> : <i className="ph ph-chart-line-up"></i>}{tab}</button>)}
+        {['Today', 'Game library', 'Play with friends', 'Progress'].map((tab) => <button type="button" key={tab} className={activeTab === tab ? 'active' : ''} aria-pressed={activeTab === tab} onClick={() => { if (tab === 'Play with friends') { setGroupRoomsLoading(true); setFriendChallengesLoading(true); } setActiveTab(tab); }}>{tab === 'Today' ? <i className="ph ph-sun"></i> : tab === 'Game library' ? <i className="ph ph-game-controller"></i> : tab === 'Play with friends' ? <i className="ph ph-users-three"></i> : <i className="ph ph-chart-line-up"></i>}{tab}</button>)}
       </nav>
 
-      {message && <div className={`gamepal-feedback ${/complete|saved|won|tied/i.test(message) ? 'success' : /could not|failed|error/i.test(message) ? 'error' : /waiting|sending|invite/i.test(message) ? 'pending' : ''}`} role="status"><i className={`ph ${/complete|saved|won|tied/i.test(message) ? 'ph-check-circle' : /could not|failed|error/i.test(message) ? 'ph-warning-circle' : 'ph-info'}`}></i><span>{message}</span><button type="button" aria-label="Dismiss message" onClick={() => setMessage('')}><i className="ph ph-x"></i></button></div>}
+      {message && <div className={`gamepal-feedback ${/complete|saved|won|tied/i.test(message) ? 'success' : /could not|failed|error/i.test(message) ? 'error' : /waiting|sending|invite/i.test(message) ? 'pending' : ''}`} role={/could not|failed|error/i.test(message) ? 'alert' : 'status'}><i className={`ph ${/complete|saved|won|tied/i.test(message) ? 'ph-check-circle' : /could not|failed|error/i.test(message) ? 'ph-warning-circle' : 'ph-info'}`}></i><span>{message}</span><button type="button" aria-label="Dismiss message" onClick={() => setMessage('')}><i className="ph ph-x"></i></button></div>}
 
       {activeTab === 'Today' && (
         <>
@@ -575,7 +633,9 @@ export default function GamePalHub() {
           </div>
           <div className="gamepal-room-list-heading"><div><p className="eyebrow">Your groups</p><h3>Game rooms</h3></div><span>Join closes after 5 minutes</span></div>
           <div className="gamepal-group-room-list">
-            {groupRooms.length ? groupRooms.map((room) => {
+            {groupRoomsLoading ? <p className="gamepal-history-empty" role="status">Loading your game rooms…</p>
+              : groupRoomsError ? <div className="gamepal-feedback error" role="alert"><span>{groupRoomsError}</span><button type="button" onClick={() => { refreshGroupRooms().catch(() => {}); }}>Try again</button></div>
+                : groupRooms.length ? groupRooms.map((room) => {
               const game = GAMES.find((item) => item.id === room.gameId) || GAMES[0];
               const isCreator = room.creatorEmail === String(user?.email || '').trim().toLowerCase();
               const mine = room.participants?.find((member) => member.email === String(user?.email || '').trim().toLowerCase());
@@ -600,7 +660,9 @@ export default function GamePalHub() {
           <details className="gamepal-legacy-challenges">
             <summary>Earlier head-to-head challenges</summary>
           <div className="gamepal-friend-challenges">
-            {friendChallenges.length ? friendChallenges.map((challenge) => {
+            {friendChallengesLoading ? <p className="gamepal-history-empty" role="status">Loading friend challenges…</p>
+              : friendChallengesError ? <div className="gamepal-feedback error" role="alert"><span>{friendChallengesError}</span><button type="button" onClick={() => { refreshFriendChallenges().catch(() => {}); }}>Try again</button></div>
+                : friendChallenges.length ? friendChallenges.map((challenge) => {
               const isCreator = challenge.creatorEmail === String(user?.email || '').toLowerCase();
               const myScore = isCreator ? challenge.creatorScore : challenge.opponentScore;
               const friendName = isCreator ? challenge.opponentName : challenge.creatorName;
@@ -624,7 +686,13 @@ export default function GamePalHub() {
           <div className="gamepal-progress-kpis"><article><span className="kpi-icon cyan"><i className="ph-fill ph-game-controller"></i></span><div><strong>{totalSessions}</strong><small>Sessions played</small></div></article><article><span className="kpi-icon violet"><i className="ph-fill ph-squares-four"></i></span><div><strong>{activeGameCount}<small> / {GAMES.length}</small></strong><small>Games explored</small></div></article><article><span className="kpi-icon green"><i className="ph-fill ph-target"></i></span><div><strong>{bestAccuracy}%</strong><small>Top game accuracy</small></div></article><article><span className="kpi-icon amber"><i className="ph-fill ph-fire"></i></span><div><strong>{stats.currentStreak || 0}</strong><small>Day streak</small></div></article></div>
           <article className="gamepal-skills-panel"><div className="gamepal-section-heading"><div><p className="eyebrow">Training map</p><h2>Focus areas</h2></div><span>Personal best XP</span></div><div className="gamepal-skill-grid">{CATEGORIES.map((category) => { const score = categoryScore(stats, category); const percentage = Math.min(100, Math.max(0, score / 20)); const game = GAMES.find((item) => item.category === category); return <div className="gamepal-skill-card" key={category} style={{ '--skill-tint': game.tint }}><div className="gamepal-skill-card-top"><span><i className={`ph-fill ${game.icon}`}></i></span><small>{percentage}%</small></div><strong>{category}</strong><div className="gamepal-skill-track" role="progressbar" aria-label={`${category} progress`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}><span style={{ width: `${percentage}%` }}><i></i></span></div><small>{score.toLocaleString()} XP earned</small></div>; })}</div></article>
           <article className="gamepal-history-panel gamepal-high-scores"><div className="gamepal-section-heading"><div><p className="eyebrow">PERSONAL LEADERBOARD</p><h2>Best runs</h2></div><span>{bestGame ? `Top: ${bestGame.name}` : 'Your first record is waiting'}</span></div>{gameRecords.length ? <div className="gamepal-best-list">{[...gameRecords].sort((left, right) => (Number(right.bestScore) || 0) - (Number(left.bestScore) || 0)).slice(0, 6).map((record, index) => { const game = GAMES.find((item) => item.name === record.name); return <div className="gamepal-best-score-row" key={record.name} style={{ '--game-tint': game?.tint || 'var(--accent-cyan)' }}><span className={`gamepal-best-rank rank-${index + 1}`}>{String(index + 1).padStart(2, '0')}</span><GameArtwork game={game || GAMES[0]} compact /><div><strong>{record.name}</strong><span>{record.attempts} runs · best {record.averageAccuracy}% accuracy</span></div><b>{record.bestScore}<small> pts</small></b></div>; })}</div> : <p className="gamepal-history-empty">Play a game and your best scores will appear here.</p>}</article>
-          <article className="gamepal-history-panel gamepal-recent-sessions"><div className="gamepal-section-heading"><div><p className="eyebrow">RECENT ACTIVITY</p><h2>Practice history</h2></div><span>{recentSessions.length} saved</span></div>{recentSessions.length ? <div className="gamepal-history-list">{recentSessions.slice(0, 8).map((session, index) => { const game = GAMES.find((item) => item.name === session.gameName); const accuracy = Number.parseInt(session.accuracy, 10) || 0; return <div className="gamepal-history-entry" key={`${session.date}-${session.gameName}-${index}`}><span className="gamepal-history-icon" style={{ color: game?.tint || 'var(--accent-cyan)' }}><i className={`ph-fill ${game?.icon || 'ph-game-controller'}`}></i></span><div className="gamepal-history-copy"><strong>{session.gameName}</strong><span>{session.category} · {formatPortalDateTime(session.date) || formatPortalDate(session.date) || 'Date unavailable'}</span></div><div className="gamepal-history-result"><strong>{session.score} pts</strong><span>{accuracy}% accuracy</span></div><div className="gamepal-history-track"><i style={{ width: `${Math.min(100, Math.max(4, accuracy))}%`, background: game?.tint || 'var(--accent-cyan)' }}></i></div></div>; })}</div> : <p className="gamepal-history-empty">Finish your first mini-game and your recent practice will show up here.</p>}</article>
+          <article className="gamepal-history-panel gamepal-recent-sessions">
+            <div className="gamepal-section-heading"><div><p className="eyebrow">RECENT ACTIVITY</p><h2>Practice history</h2></div><span>{historyLoading ? 'Loading…' : historyError ? 'Unavailable' : `${recentSessions.length} saved`}</span></div>
+            {historyLoading && <p className="gamepal-history-empty" role="status">Loading your practice history…</p>}
+            {!historyLoading && historyError && <div className="gamepal-feedback error" role="alert"><span>{historyError}</span><button type="button" onClick={() => { setHistoryLoading(true); setHistoryReloadKey((key) => key + 1); }}>Try again</button></div>}
+            {!historyLoading && !historyError && recentSessions.length > 0 && <div className="gamepal-history-list">{recentSessions.slice(0, 8).map((session, index) => { const game = GAMES.find((item) => item.name === session.gameName); const accuracy = Number.parseInt(session.accuracy, 10) || 0; return <div className="gamepal-history-entry" key={`${session.date}-${session.gameName}-${index}`}><span className="gamepal-history-icon" style={{ color: game?.tint || 'var(--accent-cyan)' }}><i className={`ph-fill ${game?.icon || 'ph-game-controller'}`}></i></span><div className="gamepal-history-copy"><strong>{session.gameName}</strong><span>{session.category} · {formatPortalDateTime(session.date) || formatPortalDate(session.date) || 'Date unavailable'}</span></div><div className="gamepal-history-result"><strong>{session.score} pts</strong><span>{accuracy}% accuracy</span></div><div className="gamepal-history-track"><i style={{ width: `${Math.min(100, Math.max(4, accuracy))}%`, background: game?.tint || 'var(--accent-cyan)' }}></i></div></div>; })}</div>}
+            {!historyLoading && !historyError && recentSessions.length === 0 && <p className="gamepal-history-empty">Finish your first mini-game and your recent practice will show up here.</p>}
+          </article>
         </section>
       )}
       <p className="gamepal-disclaimer">GamePal is for learning and everyday cognitive practice. Scores describe your GamePal sessions and are not medical assessments.</p>

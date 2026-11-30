@@ -109,12 +109,17 @@ export default function Login() {
       if (response.data.success) {
         setSafeLocalStorage('talentino_student_token', response.data.token);
         setSafeLocalStorage('talentino_student_user', response.data.user);
+
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+          navigate('/dashboard');
+          return;
+        }
         
         transitionStarted.current = false;
         setFadeVideo(false);
         setIsVideoReady(false);
         setIsLoggingIn(true);
-        fallbackTimer.current = window.setTimeout(finishLoginTransition, 12_000);
+        fallbackTimer.current = window.setTimeout(finishLoginTransition, 1_400);
       } else {
         setStatus({ type: 'error', message: response.data.message || 'We could not verify your account. Check your details and try again.' });
       }
@@ -150,6 +155,10 @@ export default function Login() {
   if (isLoggingIn) {
     return (
       <div className={`video-loader-overlay ${fadeVideo ? 'fade-out' : ''}`}>
+        <div className="video-loader-status" role="status" aria-live="polite">
+          <span className="login-status-spinner" aria-hidden="true"></span>
+          <span>Signing you in…</span>
+        </div>
         <video
           src={loadingVideo}
           autoPlay
@@ -272,7 +281,7 @@ export default function Login() {
                     <div className="form-group"><label htmlFor="login-password">Password</label>
                       <div className="pwd-wrapper">
                         <input id="login-password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="Enter password" style={{ paddingRight: '40px' }} value={password} onChange={(e) => setPassword(e.target.value)} />
-                        <span className="pwd-toggle" onClick={() => setShowPassword(!showPassword)}><i className={`ph ${showPassword ? 'ph-eye-slash' : 'ph-eye'}`}></i></span>
+                        <button type="button" className="pwd-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}><i className={`ph ${showPassword ? 'ph-eye-slash' : 'ph-eye'}`} aria-hidden="true"></i></button>
                       </div>
                     </div>
                     <div className="login-forgot-row"><button type="button" onClick={() => { setIsForgotPassword(true); setResetStatus(null); setStatus(null); }}>Forgot password?</button></div>

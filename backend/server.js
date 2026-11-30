@@ -35,6 +35,7 @@ const allowedOrigins = [...new Set([
   'https://ipcstalenzo.com',
   'https://www.ipcstalenzo.com',
   'https://ipcs-student-portal-v2.vercel.app', // Vercel test frontend uses the Render API.
+  'https://localhost',                         // Bundled Capacitor Android app origin.
   'capacitor://localhost',                     // Native Mobile Fallback
   'ionic://localhost'
 ])];

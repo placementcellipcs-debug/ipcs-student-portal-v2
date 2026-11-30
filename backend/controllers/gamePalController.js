@@ -382,7 +382,7 @@ const submitFriendChallengeScore = async (req, res) => {
 const getGamePalDashboard = async (req, res) => {
     if (usesMysqlGamePal()) return mysqlGamePalService.getGamePalDashboard(req, res);
     try {
-        const email = req.user?.email || req.body.email;
+        const email = req.user?.email;
         const gamePalDbId = gamePalSpreadsheetId();
         
         const [statsRows, logRows] = await Promise.all([
@@ -463,7 +463,7 @@ const getGamePalDashboard = async (req, res) => {
 const submitGameSession = async (req, res) => {
     if (usesMysqlGamePal()) return mysqlGamePalService.submitGameSession(req, res);
     try {
-        const email = req.user?.email || req.body.email;
+        const email = req.user?.email;
         const { name, rollNo, branch, gameName, category, score, accuracy, timeSeconds } = req.body;
         const gamePalDbId = gamePalSpreadsheetId();
         

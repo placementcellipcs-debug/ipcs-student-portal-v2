@@ -9,10 +9,10 @@ const pageHost = typeof window === 'undefined' ? '' : window.location.hostname.t
 const isMainPortal = pageHost === 'ipcstalenzo.com' || pageHost === 'www.ipcstalenzo.com';
 const isVercelTestPortal = pageHost.endsWith('.vercel.app');
 
-// Keep the public portal on the Hostinger API while Vercel deployments remain
-// pointed at Render for testing. Local dev uses its configured API URL.
+// Lock the public portal to the Hostinger API; Vercel deployments always use
+// the Render test API. Local and native builds use their selected build target.
 const API_BASE_URL = isMainPortal
-  ? (CONFIGURED_API_URL || MAIN_API_URL)
+  ? MAIN_API_URL
   : isVercelTestPortal
     ? RENDER_TEST_API_URL
     : CONFIGURED_API_URL

@@ -6,6 +6,8 @@ import { formatPortalDateTime } from '../../utils/portalDate';
 
 export default function AssessmentCenter() {
   const { user } = useOutletContext();
+  const studentEmail = user?.email;
+  const studentCourse = user?.course;
   
   const [view, setView] = useState('hub'); // hub, transition, live, result, review
   const [activeExamType, setActiveExamType] = useState('aptitude'); 
@@ -33,7 +35,7 @@ export default function AssessmentCenter() {
   const [isSurrendered, setIsSurrendered] = useState(false);
 
   const fetchHubData = useCallback(async () => {
-    if (!user?.email) return;
+    if (!studentEmail) return;
     setHubLoading(true);
     setHubError('');
     const results = await Promise.allSettled([
@@ -46,13 +48,13 @@ export default function AssessmentCenter() {
         const history = res.data.history || [];
         setAptHistory(history.filter((item) => item.type === 'aptitude'));
         setTalHistory(history.filter((item) => item.type === 'talentino' || (!item.type && item.levelReached?.includes('Test'))));
-        setTechHistory(history.filter((item) => item.type === 'technical' || (!item.type && item.levelReached === user.course)));
+        setTechHistory(history.filter((item) => item.type === 'technical' || (!item.type && item.levelReached === studentCourse)));
       }),
     ]);
     const errors = results.filter((result) => result.status === 'rejected').map((result) => result.reason?.response?.data?.message || result.reason?.message || 'Assessment information could not be loaded.');
     setHubError(errors.join(' '));
     setHubLoading(false);
-  }, [user?.email, user?.course]);
+  }, [studentEmail, studentCourse]);
 
   const submitFinalScore = useCallback(async (finalLevel, surrenderFlag = false) => {
     try {
@@ -76,7 +78,9 @@ export default function AssessmentCenter() {
   }, [activeExamType, examSessionId, userAnswers]);
 
   useEffect(() => {
-    if (view === 'hub') void fetchHubData();
+    if (view !== 'hub') return undefined;
+    const timer = window.setTimeout(() => { void fetchHubData(); }, 0);
+    return () => window.clearTimeout(timer);
   }, [view, fetchHubData, hubReloadKey]);
 
   // Exam Timer

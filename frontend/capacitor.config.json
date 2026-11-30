@@ -4,8 +4,7 @@
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {
-    "url": "https://ipcstalenzo.com",
-    "cleartext": true
+    "androidScheme": "https"
   },
     "plugins": {
       "SplashScreen": {

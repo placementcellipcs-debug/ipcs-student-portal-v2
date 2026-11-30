@@ -25,31 +25,43 @@ export default function Signup() {
   const [courseList, setCourseList] = useState([]);
   const [branchList, setBranchList] = useState([]);
   const [isFetchingData, setIsFetchingData] = useState(true);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupReloadKey, setLookupReloadKey] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchDynamicData = async () => {
-      try {
-        const courseRes = await api.get('/api/auth/courses');
-        if (courseRes.data && courseRes.data.success) {
-            setCourseList(courseRes.data.groupedCourses);
-        }
-      } catch (err) {
-          console.error("Failed to fetch courses", err);
+      setIsFetchingData(true);
+      setLookupError('');
+      const [courseResult, branchResult] = await Promise.allSettled([
+        api.get('/api/auth/courses'),
+        api.get('/api/auth/branches'),
+      ]);
+      if (cancelled) return;
+
+      const errors = [];
+      if (courseResult.status === 'fulfilled' && courseResult.value.data?.success && Array.isArray(courseResult.value.data.groupedCourses) && courseResult.value.data.groupedCourses.length) {
+        setCourseList(courseResult.value.data.groupedCourses);
+      } else {
+        setCourseList([]);
+        errors.push(courseResult.status === 'rejected'
+          ? courseResult.reason.response?.data?.message || 'Course options could not load.'
+          : courseResult.value.data?.message || 'No course options are available right now.');
       }
-      
-      try {
-        const branchRes = await api.get('/api/auth/branches');
-        if (branchRes.data && branchRes.data.success) {
-            setBranchList(branchRes.data.groupedBranches);
-        }
-      } catch (err) {
-          console.error("Failed to fetch branches", err);
+      if (branchResult.status === 'fulfilled' && branchResult.value.data?.success && Array.isArray(branchResult.value.data.groupedBranches) && branchResult.value.data.groupedBranches.length) {
+        setBranchList(branchResult.value.data.groupedBranches);
+      } else {
+        setBranchList([]);
+        errors.push(branchResult.status === 'rejected'
+          ? branchResult.reason.response?.data?.message || 'Branch options could not load.'
+          : branchResult.value.data?.message || 'No branch options are available right now.');
       }
-      
+      setLookupError(errors.join(' '));
       setIsFetchingData(false);
     };
     fetchDynamicData();
-  }, []);
+    return () => { cancelled = true; };
+  }, [lookupReloadKey]);
 
   const [showTncModal, setShowTncModal] = useState(false); 
   const [tncScrolled, setTncScrolled] = useState(false); 
@@ -124,6 +136,10 @@ export default function Signup() {
   const handleSignup = async (e) => {
     e.preventDefault();
     if (status && status.type === 'info') return; 
+    if (isFetchingData || lookupError || !courseList.length || !branchList.length) {
+      setStatus({ type: 'error', message: 'Course and branch options must finish loading before account creation.' });
+      return;
+    }
     
     const cleanPhone = sanitizePhoneNumber(formData.phone);
     const cleanF1 = sanitizePhoneNumber(formData.friend1Phone);
@@ -182,16 +198,21 @@ export default function Signup() {
           </div>
         </div>
 
+        {lookupError && <div className="alert alert-error" role="alert" style={{ marginBottom: '1rem' }}>
+          <span>{lookupError} Account creation needs the current course and branch lists.</span>
+          <button type="button" className="btn-action" onClick={() => setLookupReloadKey((key) => key + 1)}>Try again</button>
+        </div>}
+
         <form onSubmit={handleSignup}>
           <div className="section-title" style={{ color: '#38bdf8' }}><i className="ph ph-user" style={{ fontSize: '1.2rem' }}></i> PRIMARY DETAILS</div>
           <div className="primary-layout-row">
-            <div className="avatar-upload-box" onClick={() => document.getElementById('photoUpload').click()}>
-              <input type="file" id="photoUpload" accept="image/*" className="hidden" onChange={onFileChange} />
+            <label className="avatar-upload-box" htmlFor="photoUpload">
+              <input type="file" id="photoUpload" accept="image/*" className="sr-only" aria-label="Upload profile photo" onChange={onFileChange} />
               <div className="avatar-preview-circle">
                   {finalPhotoBase64 ? <img src={finalPhotoBase64} alt="Profile" /> : (formData.name ? formData.name.charAt(0).toUpperCase() : 'U')}
               </div>
               <span style={{ fontSize: '0.72rem', color: '#38bdf8', fontWeight: 700 }}>Tap to Upload</span>
-            </div>
+            </label>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div className="grid-2col">
@@ -345,7 +366,7 @@ export default function Signup() {
             <div className="form-group" style={{ marginBottom: 0 }}><label>Password *</label>
               <div className="pwd-wrapper">
                 <input type={showPassword ? "text" : "password"} name="password" placeholder="Create account password" onChange={handleChange} required style={{ paddingRight: '40px' }} />
-                <span className="pwd-toggle" onClick={() => setShowPassword(!showPassword)}><i className={`ph ${showPassword ? 'ph-eye-slash' : 'ph-eye'}`}></i></span>
+                <button type="button" className="pwd-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}><i className={`ph ${showPassword ? 'ph-eye-slash' : 'ph-eye'}`} aria-hidden="true"></i></button>
               </div>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}><label>Confirm Password *</label>
@@ -356,19 +377,19 @@ export default function Signup() {
           </div>
 
           <div className="form-group" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginTop: '20px' }}>
-            <input type="checkbox" style={{ width: '22px', height: '22px', flexShrink: 0, marginTop: '3px', cursor: tncScrolled ? 'pointer' : 'not-allowed', opacity: tncScrolled ? 1 : 0.5 }} checked={tncAccepted} disabled={!tncScrolled} onChange={(e) => setTncAccepted(e.target.checked)} />
-            <label style={{ margin: 0, fontSize: '0.85rem', textTransform: 'none', lineHeight: 1.4, opacity: tncScrolled ? 1 : 0.7 }}>
-              I have read and accepted the <span className="tnc-link" onClick={() => setShowTncModal(true)}>Terms & Conditions</span>
+            <input id="tncAccepted" type="checkbox" style={{ width: '22px', height: '22px', flexShrink: 0, marginTop: '3px', cursor: tncScrolled ? 'pointer' : 'not-allowed', opacity: tncScrolled ? 1 : 0.5 }} checked={tncAccepted} disabled={!tncScrolled} onChange={(e) => setTncAccepted(e.target.checked)} />
+            <label htmlFor="tncAccepted" style={{ margin: 0, fontSize: '0.85rem', textTransform: 'none', lineHeight: 1.4, opacity: tncScrolled ? 1 : 0.7 }}>
+              I have read and accepted the <button type="button" className="tnc-link" onClick={() => setShowTncModal(true)}>Terms & Conditions</button>
               {!tncScrolled && <span style={{display: 'block', fontSize: '0.75rem', color: '#f59e0b', marginTop: '2px'}}>(Please open and read the terms to enable this checkbox)</span>}
             </label>
           </div>
 
-          {status && <div className={`alert alert-${status.type}`}>{status.message}</div>}
+          {status && <div className={`alert alert-${status.type}`} role={status.type === 'error' ? 'alert' : 'status'}>{status.message}</div>}
 
           <div className="form-footer-bar">
             <button type="button" className="btn-cancel" onClick={() => navigate('/')}>Cancel</button>
-            <button type="submit" className="btn-action" disabled={status && status.type === 'info'} style={{ padding: '0.8rem 2rem', background: (status && status.type === 'info') ? '#475569' : '#2563eb' }}>
-              {(status && status.type === 'info') ? 'Creating...' : 'Create Account \u2192'}
+            <button type="submit" className="btn-action" disabled={isFetchingData || Boolean(lookupError) || (status && status.type === 'info')} style={{ padding: '0.8rem 2rem', background: (isFetchingData || lookupError || (status && status.type === 'info')) ? '#475569' : '#2563eb' }}>
+              {isFetchingData ? 'Loading course options…' : (status && status.type === 'info') ? 'Creating...' : 'Create Account \u2192'}
             </button>
           </div>
         </form>

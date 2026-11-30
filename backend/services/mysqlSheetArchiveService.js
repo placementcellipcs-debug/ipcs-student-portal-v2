@@ -75,6 +75,33 @@ const makeSheetsApi = () => {
     return { spreadsheets: { values } };
 };
 const normalizeHeader = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+const quoteIdentifier = value => `\`${String(value).replace(/`/g, '``')}\``;
+
+async function syncPerSheetTable(connection, sourceKey, tabName, rowNumber, cells, rowFingerprint, runId) {
+    let registry;
+    try {
+        [[registry]] = await connection.execute(
+            'SELECT table_name, column_map_json FROM source_sheet_table_registry WHERE source_key = ? AND tab_name = ? LIMIT 1',
+            [sourceKey, tabName],
+        );
+    } catch (error) {
+        if (error.code === 'ER_NO_SUCH_TABLE') return false;
+        throw error;
+    }
+    if (!registry) return false;
+    const columnMap = jsonValue(registry.column_map_json) || [];
+    const rawCells = [...cells];
+    const columns = ['source_row_number', 'raw_cells_json', 'row_fingerprint', 'source_import_run_id', ...columnMap.map(column => column.column_name)];
+    const values = [Number(rowNumber), JSON.stringify(rawCells), rowFingerprint, String(runId), ...columnMap.map(column => String(rawCells[column.index] ?? ''))];
+    const updates = columns.slice(1).map(column => `${quoteIdentifier(column)} = VALUES(${quoteIdentifier(column)})`).join(', ');
+    await connection.execute(
+        `INSERT INTO ${quoteIdentifier(registry.table_name)} (${columns.map(quoteIdentifier).join(', ')})
+         VALUES (${columns.map(() => '?').join(', ')})
+         ON DUPLICATE KEY UPDATE ${updates}`,
+        values,
+    );
+    return true;
+}
 
 function parseRange(range) {
     const value = String(range || '');
@@ -149,16 +176,33 @@ class MysqlSheetArchiveService {
         if (!manifests.length) return [];
         const manifest = manifests[0];
         const headers = jsonValue(manifest.headers_json) || [];
-        const [records] = await pool.execute(
-            'SELECT sheet_row_number, row_data_json FROM source_sheet_records WHERE source_key = ? AND tab_name = ? ORDER BY sheet_row_number',
-            [sourceKey, parsedRange.tabName],
-        );
-        const rowsByNumber = new Map(records.map(record => [Number(record.sheet_row_number), parseRecord(record.row_data_json)]));
+        let projection;
+        try {
+            [[projection]] = await pool.execute(
+                'SELECT table_name FROM source_sheet_table_registry WHERE source_key = ? AND tab_name = ? LIMIT 1',
+                [sourceKey, parsedRange.tabName],
+            );
+        } catch (error) {
+            if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
+        }
+        let records;
+        if (projection) {
+            const table = quoteIdentifier(projection.table_name);
+            const [projectedRows] = await pool.query(`SELECT source_row_number AS sheet_row_number, raw_cells_json FROM ${table} ORDER BY source_row_number`);
+            records = projectedRows.map(record => ({ sheet_row_number: record.sheet_row_number, cells: jsonValue(record.raw_cells_json) || [] }));
+        } else {
+            const [archivedRows] = await pool.execute(
+                'SELECT sheet_row_number, row_data_json FROM source_sheet_records WHERE source_key = ? AND tab_name = ? ORDER BY sheet_row_number',
+                [sourceKey, parsedRange.tabName],
+            );
+            records = archivedRows.map(record => ({ sheet_row_number: record.sheet_row_number, cells: parseRecord(record.row_data_json) }));
+        }
+        const rowsByNumber = new Map(records.map(record => [Number(record.sheet_row_number), record.cells]));
         const lastRecordRow = records.length ? Number(records[records.length - 1].sheet_row_number) : 0;
         const lastRow = Math.max(Number(manifest.header_row_number || 0), lastRecordRow);
         const endRow = Math.min(parsedRange.endRow || lastRow, lastRow);
         const endColumn = parsedRange.endColumn === null
-            ? Math.max(headers.length - 1, records.reduce((max, record) => Math.max(max, parseRecord(record.row_data_json).length - 1), -1), parsedRange.startColumn)
+            ? Math.max(headers.length - 1, records.reduce((max, record) => Math.max(max, record.cells.length - 1), -1), parsedRange.startColumn)
             : parsedRange.endColumn;
         if (endRow < parsedRange.startRow || endColumn < parsedRange.startColumn) return [];
 
@@ -246,6 +290,7 @@ class MysqlSheetArchiveService {
                  VALUES (?, ?, ?, ?, ?, ?)`,
                 [sourceKey, parsedRange.tabName, rowNumber, JSON.stringify(rowJson), hash, run.id],
             );
+            await syncPerSheetTable(connection, sourceKey, parsedRange.tabName, rowNumber, cells, hash, run.id);
             await connection.execute(
                 'UPDATE source_sheet_manifest SET imported_record_count = imported_record_count + 1 WHERE source_key = ? AND tab_name = ?',
                 [sourceKey, parsedRange.tabName],
@@ -322,6 +367,7 @@ class MysqlSheetArchiveService {
                 imported_run_id = VALUES(imported_run_id), imported_at = CURRENT_TIMESTAMP`,
             [sourceKey, parsedRange.tabName, rowNumber, JSON.stringify(rowJson), hash, run.id],
         );
+        await syncPerSheetTable(connection, sourceKey, parsedRange.tabName, rowNumber, protectedCells, hash, run.id);
         if (!oldRow) {
             await connection.execute(
                 'UPDATE source_sheet_manifest SET imported_record_count = imported_record_count + 1 WHERE source_key = ? AND tab_name = ?',

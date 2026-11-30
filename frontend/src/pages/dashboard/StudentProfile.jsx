@@ -59,17 +59,16 @@ export default function StudentProfile() {
   const handleProfileUpdate = async () => {
     setEpStatus({ type: 'info', message: 'Saving changes securely...' });
     try {
-        const res = await api.post('/api/dashboard/profile/update', { email: user.email, ...epData });
-        if(res.data.success) {
-            setEpStatus({ type: 'success', message: 'Profile updated!' });
-            const updatedUser = { ...user, ...res.data.user };
-            setUser(updatedUser);
-            localStorage.setItem('talentino_student_user', JSON.stringify(updatedUser));
-            setTimeout(() => { setEditModal(false); setEpStatus(null); }, 1500);
-        }
+        const res = await api.post('/api/dashboard/profile/update', epData, { timeout: 30000 });
+        if (!res.data?.success) throw new Error(res.data?.message || 'The profile update could not be saved.');
+        setEpStatus({ type: 'success', message: 'Profile updated!' });
+        const updatedUser = { ...user, ...res.data.user };
+        setUser(updatedUser);
+        localStorage.setItem('talentino_student_user', JSON.stringify(updatedUser));
+        setTimeout(() => { setEditModal(false); setEpStatus(null); }, 1500);
     } catch(err) {
       console.error('Profile update failed:', err);
-      setEpStatus({ type: 'error', message: 'Server Error updating profile.' }); 
+      setEpStatus({ type: 'error', message: err.response?.data?.message || err.message || 'The profile update could not be saved. Please retry.' });
     }
   };
 
@@ -93,7 +92,7 @@ export default function StudentProfile() {
 
     try {
       const finalBase64 = docType === 'Photo' ? await prepareProfilePhoto(file) : await readFileAsDataUrl(file);
-      const res = await api.post('/api/dashboard/profile/document', { email: user.email, rollNo: user.rollNo, base64: finalBase64, docType });
+      const res = await api.post('/api/dashboard/profile/document', { base64: finalBase64, docType }, { timeout: 60000 });
       if (!res.data?.success || !res.data?.url) throw new Error(res.data?.message || 'The upload did not return a saved file.');
 
       const key = docType === 'Resume' ? 'resume' : docType === 'Photo' ? 'photo' : 'certificate';

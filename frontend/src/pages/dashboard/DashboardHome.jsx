@@ -3,7 +3,7 @@ import { Link, useOutletContext } from 'react-router-dom';
 import api from '../../config/axios';
 import Counter from '../../components/ui/Counter';
 import DriveImage from '../../components/ui/DriveImage';
-import { formatPortalDate, isEventPast, parsePortalDate } from '../../utils/portalDate';
+import { formatPortalDate, formatPortalTime, isEventPast, parsePortalDate } from '../../utils/portalDate';
 
 const QUICK_LINKS = [
   { label: 'Mark attendance', detail: 'Check in to your Talentino session', path: '/dashboard/talentino', icon: 'ph-user-check', color: '#10b981' },
@@ -24,6 +24,10 @@ export default function DashboardHome() {
   const [clockNow, setClockNow] = useState(() => new Date());
   const [gamepalState, setGamepalState] = useState({ loading: true, error: '', stats: null });
   const [gamepalReloadKey, setGamepalReloadKey] = useState(0);
+  const [supportState, setSupportState] = useState({ loading: true, error: '', items: [] });
+  const [supportReloadKey, setSupportReloadKey] = useState(0);
+  const [materialsState, setMaterialsState] = useState({ loading: true, error: '', items: [] });
+  const [materialsReloadKey, setMaterialsReloadKey] = useState(0);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(new Date()), 10_000);
@@ -70,7 +74,6 @@ export default function DashboardHome() {
   useEffect(() => {
     if (!user?.email) return undefined;
     let cancelled = false;
-    setGamepalState((current) => ({ ...current, loading: true, error: '' }));
     api.post('/api/gamepal/dashboard', {}, { timeout: 30000 })
       .then((response) => {
         if (!response.data?.success) throw new Error(response.data?.message || 'GamePal progress could not be loaded.');
@@ -81,6 +84,42 @@ export default function DashboardHome() {
       });
     return () => { cancelled = true; };
   }, [user?.email, gamepalReloadKey]);
+
+  useEffect(() => {
+    if (!user?.email) return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) setSupportState((current) => ({ ...current, loading: true, error: '' }));
+    });
+    api.get('/api/dashboard/support/issues', { timeout: 30000 })
+      .then((response) => {
+        if (!response.data?.success) throw new Error(response.data?.message || 'Help requests could not be loaded.');
+        if (!cancelled) setSupportState({ loading: false, error: '', items: response.data.issues || [] });
+      })
+      .catch((error) => {
+        if (!cancelled) setSupportState((current) => ({ ...current, loading: false, error: error.response?.data?.message || error.message || 'Help requests could not be loaded.' }));
+      });
+    return () => { cancelled = true; };
+  }, [user?.email, supportReloadKey]);
+
+  useEffect(() => {
+    if (!user?.email) return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) setMaterialsState((current) => ({ ...current, loading: true, error: '' }));
+    });
+    api.post('/api/dashboard/study-materials', {}, { timeout: 30000 })
+      .then((response) => {
+        if (!response.data?.success) throw new Error(response.data?.message || 'Course materials could not be loaded.');
+        if (!cancelled) setMaterialsState({ loading: false, error: '', items: response.data.materials || [] });
+      })
+      .catch((error) => {
+        if (!cancelled) setMaterialsState((current) => ({ ...current, loading: false, error: error.response?.data?.message || error.message || 'Course materials could not be loaded.' }));
+      });
+    return () => { cancelled = true; };
+  }, [user?.email, materialsReloadKey]);
+
+  const pendingHelpCount = supportState.items.filter((item) => /pending|review|progress/i.test(String(item.status || 'pending'))).length;
 
   const statCards = [
     { label: 'Sessions attended', value: dashboardData ? attended : null, icon: 'ph-check-circle', color: '#10b981' },
@@ -124,6 +163,44 @@ export default function DashboardHome() {
         <span className="dashboard-vacancy-action">View openings <i className="ph ph-arrow-right"></i></span>
       </Link>
 
+      <section className="dashboard-attention-grid" aria-label="Student follow-ups and learning resources">
+        <article className="dashboard-attention-card">
+          <span className="dashboard-attention-icon attendance"><i className="ph ph-user-check" aria-hidden="true"></i></span>
+          <div className="dashboard-attention-copy">
+            <strong>Attendance review</strong>
+            {dashboardDataLoading && !dashboardData ? <span role="status">Checking your online check-ins…</span>
+              : dashboardDataError && !dashboardData ? <span role="alert">Your check-ins couldn’t load.</span>
+                : <span>{pendingAttendanceCount ? `${pendingAttendanceCount} waiting for TPO review` : 'No check-ins waiting for review'}</span>}
+          </div>
+          <Link to="/dashboard/talentino" aria-label="Open Talentino attendance">Open</Link>
+        </article>
+        <article className="dashboard-attention-card">
+          <span className="dashboard-attention-icon support"><i className="ph ph-headset" aria-hidden="true"></i></span>
+          <div className="dashboard-attention-copy">
+            <strong>Help requests</strong>
+            {supportState.loading && !supportState.items.length ? <span role="status">Checking request status…</span>
+              : supportState.error && !supportState.items.length ? <span role="alert">Request status couldn’t load.</span>
+                : <span>{pendingHelpCount ? `${pendingHelpCount} awaiting staff review` : 'No requests awaiting review'}</span>}
+          </div>
+          {supportState.error && !supportState.items.length
+            ? <button type="button" onClick={() => setSupportReloadKey((key) => key + 1)}>Retry</button>
+            : <Link to="/dashboard/help#request-history">View</Link>}
+        </article>
+        <article className="dashboard-attention-card dashboard-materials-attention">
+          <span className="dashboard-attention-icon materials"><i className="ph ph-books" aria-hidden="true"></i></span>
+          <div className="dashboard-attention-copy">
+            <strong>Study materials</strong>
+            {materialsState.loading && !materialsState.items.length ? <span role="status">Loading course materials…</span>
+              : materialsState.error && !materialsState.items.length ? <span role="alert">Course materials couldn’t load.</span>
+                : materialsState.items.length ? <span>{materialsState.items.slice(0, 2).map((item) => item.topic || item.title).join(' · ')}</span>
+                  : <span>No materials are listed for your course yet.</span>}
+          </div>
+          {materialsState.error && !materialsState.items.length
+            ? <button type="button" onClick={() => setMaterialsReloadKey((key) => key + 1)}>Retry</button>
+            : <Link to="/dashboard/materials">Browse</Link>}
+        </article>
+      </section>
+
       <div className="dashboard-actions-events-grid">
         <section className="portal-panel quick-actions-panel">
           <div className="panel-heading"><span className="panel-heading-icon"><i className="ph ph-squares-four"></i></span><div><h2>Quick actions</h2><p>Your most-used student tools</p></div></div>
@@ -152,7 +229,7 @@ export default function DashboardHome() {
               {upcomingEvents.map((event, index) => (
                 <Link className="upcoming-event-row" to="/dashboard/events" key={event.id || event['Drive ID'] || `${event.title || event.Title}-${index}`}>
                   <span className="upcoming-event-date">{showDate(event)}</span>
-                  <span className="upcoming-event-copy"><strong>{event.title || event.Title || 'IPCS event'}</strong><small>{event.type || event.Event || 'General event'}{(event.time || event['Time of the Event']) ? ` · ${event.time || event['Time of the Event']}` : ''}</small></span>
+                  <span className="upcoming-event-copy"><strong>{event.title || event.Title || 'IPCS event'}</strong><small>{event.type || event.Event || 'General event'}{(event.time || event['Time of the Event']) ? ` · ${formatPortalTime(event.time || event['Time of the Event']) || 'Time TBA'}` : ''}</small></span>
                   <i className="ph ph-caret-right" aria-hidden="true"></i>
                 </Link>
               ))}
@@ -173,7 +250,7 @@ export default function DashboardHome() {
             {upcomingSessions.map((session) => (
               <Link className="upcoming-event-row" to="/dashboard/talentino" key={session.sessionId || `${session.title}-${session.date}`}>
                 <span className="upcoming-event-date">{formatPortalDate(session.date) || 'Date to be announced'}</span>
-                <span className="upcoming-event-copy"><strong>{session.title || 'Talentino session'}</strong><small>{session.mode || 'Online'}{session.time ? ` · ${session.time}` : ''}{session.status ? ` · ${session.status}` : ''}</small></span>
+                <span className="upcoming-event-copy"><strong>{session.title || 'Talentino session'}</strong><small>{session.mode || 'Online'}{session.time ? ` · ${formatPortalTime(session.time) || 'Time TBA'}` : ''}{session.status ? ` · ${session.status}` : ''}</small></span>
                 <i className="ph ph-caret-right" aria-hidden="true"></i>
               </Link>
             ))}

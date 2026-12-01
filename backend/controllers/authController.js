@@ -293,8 +293,10 @@ const loginUser = async (req, res) => {
             );
             return res.status(200).json({ success: true, message: 'Login successful!', token, user: result.user });
         }
-        if (!DatabaseService.hasSpreadsheetId('Data!A:AG') || !process.env.JWT_SECRET) {
-            console.error('[auth/login] STUDENT_DATA_SPREADSHEET_ID or JWT_SECRET is not configured.');
+        const studentDataSourceAvailable = DatabaseService.hasSpreadsheetId('Data!A:AG');
+        const jwtSecretConfigured = Boolean(process.env.JWT_SECRET);
+        if (!studentDataSourceAvailable || !jwtSecretConfigured) {
+            console.error('[auth/login] Student login configuration is incomplete:', { studentDataSourceAvailable, jwtSecretConfigured });
             return res.status(503).json({ success: false, message: 'Student login is temporarily unavailable. Please contact IPCS support.' });
         }
 
@@ -387,8 +389,10 @@ const registerUser = async (req, res) => {
             );
             return res.status(201).json({ success: true, message: 'Account created and saved!', token, userObj: result.user });
         }
-        if (!DatabaseService.hasSpreadsheetId('Data!A:AG') || !process.env.JWT_SECRET) {
-            console.error('[auth/register] STUDENT_DATA_SPREADSHEET_ID or JWT_SECRET is not configured.');
+        const studentDataSourceAvailable = DatabaseService.hasSpreadsheetId('Data!A:AG');
+        const jwtSecretConfigured = Boolean(process.env.JWT_SECRET);
+        if (!studentDataSourceAvailable || !jwtSecretConfigured) {
+            console.error('[auth/register] Student registration configuration is incomplete:', { studentDataSourceAvailable, jwtSecretConfigured });
             return res.status(503).json({ success: false, message: 'Registration is temporarily unavailable. Please contact IPCS support.' });
         }
 

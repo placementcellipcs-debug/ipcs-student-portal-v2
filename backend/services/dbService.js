@@ -1,7 +1,7 @@
 const connectSheet = require('../config/db');
 const spreadsheetConfig = require('../config/spreadsheetConfig');
 const { assertGoogleSheetsWriteAllowed } = require('./mysqlSheetWriteGuard');
-const MysqlSheetArchiveService = require('./mysqlSheetArchiveService');
+const { MysqlSheetArchiveService } = require('./mysqlSheetArchiveService');
 const NodeCache = require('node-cache');
 
 const dbCache = new NodeCache({ stdTTL: 600, checkperiod: 120 });

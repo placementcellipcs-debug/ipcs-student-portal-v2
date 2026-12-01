@@ -102,9 +102,71 @@ async function values(range) {
   }
   return output;
 }
+async function replaceDashboardSections(matrix) {
+  const normalized = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const rows = Array.isArray(matrix?.[0]) ? matrix : [matrix || []];
+  const headers = [
+    { table: dashboardNames[0], matches: row => normalized(row?.[0]) === 'senderemail' && normalized(row?.[1]) === 'senderkeys' },
+    { table: dashboardNames[1], matches: row => normalized(row?.[0]) === 'metric' },
+    { table: dashboardNames[2], matches: row => normalized(row?.[0]) === 'senderemail' && normalized(row?.[1]) === 'provider' },
+    { table: dashboardNames[3], matches: row => normalized(row?.[0]) === 'emailcategory' },
+    { table: dashboardNames[4], matches: row => normalized(row?.[0]) === 'mailtype' },
+  ];
+  const nonDataRows = new Set(['maileventsanddeliverycounts','providerandsenderdeliverybreakdown','emailcategorydeliverycounts','maillogcountsbymailtype','deliveryfailoverorder','quotanotes','reportcounts']);
+  const locations = headers.map((section, index) => ({ ...section, index: rows.findIndex(section.matches) }));
+  if (locations.some(section => section.index < 0)) throw new Error('Mail dashboard update is missing one of its five imported table headers.');
+  if (locations.some((section, index) => index > 0 && section.index <= locations[index - 1].index)) throw new Error('Mail dashboard sections are out of order.');
+  const sections = locations.map((section, index) => {
+    const nextIndex = locations[index + 1]?.index ?? rows.length;
+    const body = rows.slice(section.index + 1, nextIndex).filter(row => row.some(value => String(value ?? '').trim() !== '')
+      && !nonDataRows.has(normalized(row[0])));
+    return { table: section.table, body };
+  });
+  const connection = await mysqlPool.getPool().getConnection();
+  let totalRows = 0;
+  try {
+    await connection.beginTransaction();
+    for (const section of sections) {
+      const table = await tableFor(section.table), columns = await columnsFor(table);
+      if (!columns.length || isHeaderless(columns)) throw new Error(`Mail dashboard table ${table} has no usable columns.`);
+      await connection.execute(`DELETE FROM ${quote(table)}`);
+      const data = section.body.map(row => columns.map((_column, i) => String(row?.[i] ?? '')));
+      if (data.length) {
+        const rowSql = `(${columns.map(() => '?').join(',')})`;
+        await connection.execute(`INSERT INTO ${quote(table)} (${columns.map(quote).join(',')}) VALUES ${data.map(() => rowSql).join(',')}`, data.flat());
+      }
+      totalRows += data.length;
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback().catch(() => {});
+    throw error;
+  } finally { connection.release(); }
+  return { updatedRows: totalRows, updatedCells: totalRows, updatedRange: 'Mail_Usage_Dashboard!A1:ZZ100', operation: 'refresh' };
+}
 async function write(range, matrix, operation = 'update') {
   const p = parseRange(range), rows = Array.isArray(matrix?.[0]) ? matrix : [matrix || []];
-  if (normalizeTab(p.tabName) === normalizeTab('Mail_Usage_Dashboard')) throw new Error('Mail_Usage_Dashboard is a formatted reporting view; update its source MySQL tables instead.');
+  if (normalizeTab(p.tabName) === normalizeTab('Mail_Usage_Dashboard')) {
+    if (p.startRow !== 1 || p.startColumn !== 0) throw new Error('Mail dashboard refreshes must start at A1 so all five imported sections can be replaced together.');
+    return replaceDashboardSections(rows);
+  }
+  if (normalizeTab(p.tabName) === normalizeTab('Mail_Usage_History') && p.startRow === 1 && p.startColumn === 0) {
+    const table = await tableFor(p.tabName), columns = await columnsFor(table);
+    if (normalizeTab(rows[0]?.[0]) !== normalizeTab(columns[0])) throw new Error('Mail history refresh does not match the imported table header.');
+    const data = rows.slice(1).map(row => columns.map((_column, index) => String(row?.[index] ?? '')));
+    const connection = await mysqlPool.getPool().getConnection();
+    try {
+      await connection.beginTransaction();
+      await connection.execute(`DELETE FROM ${quote(table)}`);
+      if (data.length) {
+        const rowSql = `(${columns.map(() => '?').join(',')})`;
+        await connection.execute(`INSERT INTO ${quote(table)} (${columns.map(quote).join(',')}) VALUES ${data.map(() => rowSql).join(',')}`, data.flat());
+      }
+      await connection.commit();
+    } catch (error) { await connection.rollback().catch(() => {}); throw error; }
+    finally { connection.release(); }
+    return { updatedRows: data.length, updatedCells: data.length * columns.length, updatedRange: range, operation };
+  }
   if (normalizeTab(p.tabName) === normalizeTab('Referral_Mailing_Log')) {
     const data=await records(p.tabName), sheetRow=p.startRow, target=data.ledgerRecords?.[sheetRow-2];
     if (!target) throw new Error('Referral mailing ledger row was not found in EmailQueue.');

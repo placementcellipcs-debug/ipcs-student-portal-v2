@@ -7,6 +7,18 @@ const NodeCache = require('node-cache');
 const dbCache = new NodeCache({ stdTTL: 600, checkperiod: 120 });
 const usesMysqlSheetArchive = () => String(process.env.MYSQL_SHEET_ARCHIVE_ENABLED || '').trim().toLowerCase() === 'true';
 
+const getAppendedRowNumber = result => {
+    const directRowNumber = Number(result?.rowNumber ?? result?.firstRow);
+    if (Number.isInteger(directRowNumber) && directRowNumber > 0) return directRowNumber;
+
+    // The archive emulates the Google Sheets append response. Its row number
+    // lives in updates.updatedRange (for example, Data!A2899), not rowNumber.
+    const updatedRange = String(result?.updates?.updatedRange || result?.updatedRange || '');
+    const match = updatedRange.match(/!\$?[A-Z]+\$?(\d+)(?::\$?[A-Z]+\$?\d+)?$/i);
+    const rowNumber = Number(match?.[1]);
+    return Number.isInteger(rowNumber) && rowNumber > 0 ? rowNumber : null;
+};
+
 class DatabaseService {
     static flushCache() {
         dbCache.flushAll();
@@ -97,7 +109,9 @@ class DatabaseService {
         if (usesMysqlSheetArchive()) {
             const parsed = range.slice(range.lastIndexOf('!') + 1).match(/^([A-Z]+)(?:\d+)?(?::([A-Z]+))?$/i);
             const startColumn = parsed?.[1] || 'A';
-            const { rowNumber } = await MysqlSheetArchiveService.appendRow(range, rowData);
+            const result = await MysqlSheetArchiveService.appendRow(range, rowData);
+            const rowNumber = getAppendedRowNumber(result);
+            if (!rowNumber) throw new Error('MySQL archive did not return the appended row number.');
             const endColumn = parsed?.[2] || startColumn;
             dbCache.flushAll();
             const tabName = range.slice(0, range.lastIndexOf('!')).replace(/^'/, '').replace(/'$/, '').replace(/''/g, "'");

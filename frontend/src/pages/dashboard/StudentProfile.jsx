@@ -4,6 +4,7 @@ import api from '../../config/axios';
 import { formatPortalDate, portalDateInputValue } from '../../utils/portalDate';
 import DriveImage from '../../components/ui/DriveImage';
 import ModalPortal from '../../components/ui/ModalPortal';
+import Cropper from 'react-easy-crop';
 
 const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -12,8 +13,7 @@ const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
-const prepareProfilePhoto = async (file) => {
-  const source = await readFileAsDataUrl(file);
+const cropProfilePhoto = async (source, crop) => {
   const image = new Image();
   await new Promise((resolve, reject) => {
     image.onload = resolve;
@@ -21,14 +21,12 @@ const prepareProfilePhoto = async (file) => {
     image.src = source;
   });
 
-  const maxSize = 800;
-  const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.width = 800;
+  canvas.height = 800;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Your browser could not prepare this photo.');
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  context.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL('image/jpeg', 0.86);
 };
 
@@ -43,6 +41,10 @@ export default function StudentProfile() {
   const [docStatus, setDocStatus] = useState({ type: '', msg: '' });
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoStatus, setPhotoStatus] = useState({ type: '', msg: '' });
+  const [photoCrop, setPhotoCrop] = useState(null);
+  const [cropPosition, setCropPosition] = useState({ x: 0, y: 0 });
+  const [cropZoom, setCropZoom] = useState(1);
+  const [croppedAreaPixels, setCroppedAreaPixels] = useState(null);
 
   const openEditModal = () => {
     setEpData({
@@ -80,39 +82,69 @@ export default function StudentProfile() {
     if (docType !== 'Photo' && file.type !== "application/pdf") { 
       setDocStatus({ type: 'error', msg: 'Only PDF allowed for documents' }); input.value = ''; return;
     }
-    if (docType === 'Photo' && !file.type.startsWith("image/")) { 
-      setPhotoStatus({ type: 'error', msg: 'Choose an image file for your profile photo.' }); input.value = ''; return;
-    }
-    
-    if (docType === 'Photo') {
-      setPhotoUploading(true);
-      setPhotoStatus({ type: 'info', msg: 'Preparing and saving your photo…' });
-    }
-    else setDocStatus({ type: 'info', msg: `Processing and uploading ${docType}...` });
+    setDocStatus({ type: 'info', msg: `Processing and uploading ${docType}...` });
 
     try {
-      const finalBase64 = docType === 'Photo' ? await prepareProfilePhoto(file) : await readFileAsDataUrl(file);
+      const finalBase64 = await readFileAsDataUrl(file);
       const res = await api.post('/api/dashboard/profile/document', { base64: finalBase64, docType }, { timeout: 60000 });
       if (!res.data?.success || !res.data?.url) throw new Error(res.data?.message || 'The upload did not return a saved file.');
 
-      const key = docType === 'Resume' ? 'resume' : docType === 'Photo' ? 'photo' : 'certificate';
+      const key = docType === 'Resume' ? 'resume' : 'certificate';
       const updatedUser = { ...user, [key]: res.data.url };
       setUser(updatedUser);
       localStorage.setItem('talentino_student_user', JSON.stringify(updatedUser));
 
-      if (docType === 'Photo') setPhotoStatus({ type: 'success', msg: 'Profile photo updated.' });
-      else {
-        setDocStatus({ type: 'success', msg: `${docType} uploaded successfully!` });
-        setTimeout(() => setDocStatus({ type: '', msg: '' }), 3000);
-      }
+      setDocStatus({ type: 'success', msg: `${docType} uploaded successfully!` });
+      setTimeout(() => setDocStatus({ type: '', msg: '' }), 3000);
     } catch (error) {
       console.error('Document upload failed:', error);
       const message = error.response?.data?.message || error.message || 'Upload failed. Please try again.';
-      if (docType === 'Photo') setPhotoStatus({ type: 'error', msg: message });
-      else setDocStatus({ type: 'error', msg: message });
+      setDocStatus({ type: 'error', msg: message });
     } finally {
-      if (docType === 'Photo') setPhotoUploading(false);
       input.value = '';
+    }
+  };
+
+  const handlePhotoSelect = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setPhotoStatus({ type: 'error', msg: 'Choose an image file for your profile photo.' });
+      input.value = '';
+      return;
+    }
+    try {
+      setPhotoStatus({ type: '', msg: '' });
+      setCropPosition({ x: 0, y: 0 });
+      setCropZoom(1);
+      setCroppedAreaPixels(null);
+      setPhotoCrop({ source: await readFileAsDataUrl(file) });
+    } catch (error) {
+      setPhotoStatus({ type: 'error', msg: error.message || 'This photo could not be opened.' });
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const saveCroppedPhoto = async () => {
+    if (!photoCrop?.source || !croppedAreaPixels || photoUploading) return;
+    setPhotoUploading(true);
+    setPhotoStatus({ type: 'info', msg: 'Uploading your cropped photo…' });
+    try {
+      const base64 = await cropProfilePhoto(photoCrop.source, croppedAreaPixels);
+      const response = await api.post('/api/dashboard/profile/document', { base64, docType: 'Photo' }, { timeout: 60000 });
+      if (!response.data?.success || !response.data?.url) throw new Error(response.data?.message || 'The upload did not return a saved photo.');
+      const updatedUser = { ...user, photo: response.data.url };
+      setUser(updatedUser);
+      localStorage.setItem('talentino_student_user', JSON.stringify(updatedUser));
+      setPhotoCrop(null);
+      setPhotoStatus({ type: 'success', msg: 'Profile photo updated.' });
+    } catch (error) {
+      console.error('Profile photo upload failed:', error);
+      setPhotoStatus({ type: 'error', msg: error.response?.data?.message || error.message || 'Photo upload failed. Please try again.' });
+    } finally {
+      setPhotoUploading(false);
     }
   };
 
@@ -144,7 +176,7 @@ export default function StudentProfile() {
               <div onClick={() => document.getElementById('photoUploadInput').click()} style={{ position: 'absolute', bottom: '0', right: '0', background: '#3b82f6', color: '#fff', width: '45px', height: '45px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', border: '4px solid var(--card-bg)', zIndex: 10, transition: 'transform 0.2s' }}>
                 <i className="ph-fill ph-camera" style={{ fontSize: '1.2rem' }}></i>
               </div>
-              <input type="file" id="photoUploadInput" accept="image/*" className="hidden" onChange={(e) => handleDocumentUpload(e, 'Photo')} />
+              <input type="file" id="photoUploadInput" accept="image/*" className="hidden" onChange={handlePhotoSelect} />
             </div>
             {photoStatus.msg && <div className={`alert alert-${photoStatus.type}`} role="status" style={{ margin: '-0.5rem 0 1.25rem' }}>{photoStatus.msg}</div>}
             
@@ -273,6 +305,35 @@ export default function StudentProfile() {
             {epStatus && <div className={`alert alert-${epStatus.type}`} style={{marginTop: '15px'}}>{epStatus.message}</div>}
           </div>
         </div>
+        </ModalPortal>
+      )}
+
+      {photoCrop && (
+        <ModalPortal>
+          <div className="report-modal-overlay" role="presentation">
+            <section className="report-card" role="dialog" aria-modal="true" aria-labelledby="profile-photo-crop-title" style={{ width: 'min(94vw, 560px)', padding: '24px' }}>
+              <header className="modal-header-border" style={{ marginBottom: '16px' }}>
+                <div>
+                  <h3 id="profile-photo-crop-title" style={{ margin: 0, color: '#fff', fontSize: '1.2rem', fontWeight: 850 }}>Crop profile photo</h3>
+                  <p style={{ margin: '5px 0 0', color: '#94a3b8', fontSize: '.85rem' }}>Move the photo and zoom until the square preview looks right.</p>
+                </div>
+              </header>
+              <div style={{ position: 'relative', height: 'min(68vw, 360px)', minHeight: '230px', overflow: 'hidden', borderRadius: '14px', background: '#020617' }}>
+                <Cropper image={photoCrop.source} crop={cropPosition} zoom={cropZoom} aspect={1} cropShape="round" showGrid={false}
+                  onCropChange={setCropPosition} onZoomChange={setCropZoom} onCropComplete={(_, pixels) => setCroppedAreaPixels(pixels)} />
+              </div>
+              <label style={{ display: 'grid', gap: '8px', margin: '16px 0', color: '#cbd5e1', fontSize: '.85rem', fontWeight: 700 }}>
+                Zoom
+                <input type="range" min="1" max="3" step="0.05" value={cropZoom} onChange={(event) => setCropZoom(Number(event.target.value))} aria-label="Zoom profile photo" />
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button type="button" className="btn-cancel" disabled={photoUploading} onClick={() => setPhotoCrop(null)}>Cancel</button>
+                <button type="button" className="btn-action" disabled={photoUploading || !croppedAreaPixels} onClick={saveCroppedPhoto}>
+                  {photoUploading ? 'Uploading…' : 'Crop & upload'}
+                </button>
+              </div>
+            </section>
+          </div>
         </ModalPortal>
       )}
 

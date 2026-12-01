@@ -934,9 +934,6 @@ const updateProfile = async (req, res) => {
         const numericAge = Number(age);
         const savedAge = age && Number.isFinite(numericAge) ? numericAge : "N/A";
         
-        const { googleSheets, auth } = await connectSheet();
-        const spreadsheetId = DatabaseService.getSpreadsheetId('Data!A:AF');
-
         const rows = await DatabaseService.getSheetData("Data!A:AF");
         let targetRowIndex = -1;
         
@@ -1061,9 +1058,6 @@ const updatePassword = async (req, res) => {
             });
             return res.status(200).json({ success: true, message: 'Password updated successfully!' });
         }
-        const { googleSheets, auth } = await connectSheet();
-        const spreadsheetId = DatabaseService.getSpreadsheetId('Data!A:AF');
-
         const rows = await DatabaseService.getSheetData("Data!A:AF");
         let targetRowIndex = -1;
         
@@ -1084,9 +1078,13 @@ const updatePassword = async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedNewPassword = await bcrypt.hash(newPassword, salt);
 
-        await DatabaseService.withRetry(() => 
-            googleSheets.spreadsheets.values.update({ auth, spreadsheetId, range: `Data!E${targetRowIndex}`, valueInputOption: "USER_ENTERED", resource: { values: [[hashedNewPassword]] } })
-        );
+        const session = await AuthSessionService.ensureSessionRecord(email);
+        const nextSessionVersion = String(Number(session.version || '0') + 1);
+        await DatabaseService.updateRanges([
+            { range: `Data!E${targetRowIndex}`, values: [[hashedNewPassword]] },
+            { range: `Auth_Sessions!B${session.rowIndex}:C${session.rowIndex}`, values: [[nextSessionVersion, formatDateTimeIndia()]] },
+        ]);
+        DatabaseService.flushCache();
         
         return res.status(200).json({ success: true, message: "Password updated successfully!" });
     } catch (error) { 

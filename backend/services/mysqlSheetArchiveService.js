@@ -34,9 +34,12 @@ const referralHeaders = ['Period','Branch','Idempotency Key','Status','Registere
 
 async function tables() {
   const pool = mysqlPool.getPool();
-  const [[db]] = await pool.query('SELECT DATABASE() AS name');
-  const [rows] = await pool.execute('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = \'BASE TABLE\' ORDER BY TABLE_NAME', [db.name]);
-  return rows.map(row => row.TABLE_NAME);
+  // Hostinger may grant access to the selected database without granting
+  // information_schema visibility. SHOW TABLES stays within that database.
+  const [rows] = await pool.query('SHOW FULL TABLES');
+  return rows
+    .filter(row => String(Object.values(row)[1] || 'BASE TABLE').toUpperCase() === 'BASE TABLE')
+    .map(row => Object.values(row)[0]);
 }
 async function tableFor(tabName) {
   const found = (await tables()).find(name => normalizeTab(name) === normalizeTab(tabName));
@@ -44,11 +47,10 @@ async function tableFor(tabName) {
   return found;
 }
 async function columnsFor(table) {
-  const pool = mysqlPool.getPool(), [[db]] = await pool.query('SELECT DATABASE() AS name');
-  const [rows] = await pool.execute('SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION', [db.name, table]);
-  return rows.map(row => row.COLUMN_NAME);
+  const [rows] = await mysqlPool.getPool().query(`SHOW COLUMNS FROM ${quote(table)}`);
+  return rows.map(row => row.Field);
 }
-const isHeaderless = cols => cols.length === 1 && cols[0] === '__headers_later__';
+const isHeaderless = cols => cols.length > 0 && cols[0] === '__headers_later__';
 async function records(tabName, offset = 0, limit = 1000000) {
   if (normalizeTab(tabName) === normalizeTab('Referral_Mailing_Log')) {
     const queue = await records('EmailQueue');
@@ -66,10 +68,11 @@ async function records(tabName, offset = 0, limit = 1000000) {
     return { table: tabName, headers: [...left.headers, ...right.headers], rows: Array.from({length:Math.max(left.rows.length,right.rows.length)},(_,i)=>[...(left.rows[i]||Array(left.headers.length).fill('')),...(right.rows[i]||Array(right.headers.length).fill(''))]) };
   }
   if (normalizeTab(tabName) === normalizeTab('Mail_Usage_Dashboard')) return { table: tabName, headers: [], rows: [] };
-  const table = await tableFor(tabName), headers = await columnsFor(table);
-  if (isHeaderless(headers)) return { table, headers: [], rows: [] };
+  const table = await tableFor(tabName), columns = await columnsFor(table);
+  const headerless = isHeaderless(columns);
+  const headers = headerless ? [] : columns;
   const [rows] = await mysqlPool.query(`SELECT * FROM ${quote(table)} LIMIT ? OFFSET ?`, [Math.max(0, Math.min(Number(limit) || 0, 1000000)), Math.max(0, Number(offset) || 0)]);
-  return { table, headers, rows: rows.map(row => headers.map(h => row[h] ?? '')) };
+  return { table, headers, headerless, rows: rows.map(row => columns.map(h => row[h] ?? '')) };
 }
 async function values(range) {
   const p = parseRange(range);
@@ -92,7 +95,10 @@ async function values(range) {
     }
     return out;
   }
-  const data = await records(p.tabName, Math.max(0, p.startRow - 2), p.endRow ? Math.max(0, p.endRow - p.startRow + 1) : 1000000);
+  const headerless = isHeaderless(await columnsFor(await tableFor(p.tabName)));
+  const dataOffset = headerless ? Math.max(0, p.startRow - 1) : Math.max(0, p.startRow - 2);
+  const data = await records(p.tabName, dataOffset, p.endRow ? Math.max(0, p.endRow - p.startRow + 1) : 1000000);
+  if (headerless) return data.rows.map(row => row.slice(p.startColumn, p.endColumn == null ? undefined : p.endColumn + 1));
   if (!data.headers.length) return [];
   const output = [];
   const lastRow = p.startRow === 1 ? data.rows.length + 1 : p.startRow + data.rows.length - 1;
@@ -237,10 +243,14 @@ async function deleteRow(tabName, rowNumber) { const data=await records(tabName,
 async function manifests() {
   const names=await tables();
   const hidden = new Set(['EmailQuotaUsage_A_I','EmailQuotaUsage_J_R',...dashboardNames]);
-  const result=names.filter(n=>!hidden.has(n)).map(tab_name=>({tab_name,headers:[],headers_json:'[]',header_row_number:1,imported_record_count:0,source_key:groupFor(tab_name)||'operations'}));
-  result.push({tab_name:'EmailQuotaUsage',headers:[],headers_json:'[]',header_row_number:1,imported_record_count:0,source_key:'operations'});
-  result.push({tab_name:'Mail_Usage_Dashboard',headers:[],headers_json:'[]',header_row_number:1,imported_record_count:0,source_key:'operations'});
-  result.push({tab_name:'Referral_Mailing_Log',headers:referralHeaders,headers_json:JSON.stringify(referralHeaders),header_row_number:1,imported_record_count:0,source_key:'operations'});
+  const result=await Promise.all(names.filter(n=>!hidden.has(n)).map(async tab_name=>{
+    const headers=await columnsFor(tab_name);
+    const [[count]]=await mysqlPool.query(`SELECT COUNT(*) AS n FROM ${quote(tab_name)}`);
+    return {tab_name,headers:isHeaderless(headers)?[]:headers,headers_json:JSON.stringify(isHeaderless(headers)?[]:headers),header_row_number:1,imported_record_count:Number(count.n),source_key:groupFor(tab_name)||'operations'};
+  }));
+  result.push(await manifest('EmailQuotaUsage'));
+  result.push(await manifest('Mail_Usage_Dashboard'));
+  result.push(await manifest('Referral_Mailing_Log'));
   return result;
 }
 async function manifest(tabName) { if(normalizeTab(tabName)===normalizeTab('Referral_Mailing_Log')){const data=await records(tabName);return{tab_name:'Referral_Mailing_Log',headers:referralHeaders,headers_json:JSON.stringify(referralHeaders),header_row_number:1,imported_record_count:data.ledgerRecords.length,source_key:'operations'};} if([normalizeTab('EmailQuotaUsage'),normalizeTab('Mail_Usage_Dashboard')].includes(normalizeTab(tabName))){const results=await Promise.all((normalizeTab(tabName)===normalizeTab('EmailQuotaUsage')?['EmailQuotaUsage_A_I','EmailQuotaUsage_J_R']:dashboardNames).map(x=>manifest(x)));const isQuota=normalizeTab(tabName)===normalizeTab('EmailQuotaUsage');return{tab_name:tabName,headers:isQuota?results.flatMap(x=>x.headers):[],headers_json:JSON.stringify(isQuota?results.flatMap(x=>x.headers):[]),header_row_number:1,imported_record_count:isQuota?Math.max(...results.map(x=>x.imported_record_count)):results.reduce((n,x)=>n+x.imported_record_count,0),source_key:'operations'};}const table=await tableFor(tabName), headers=await columnsFor(table); const [[count]]=await mysqlPool.query(`SELECT COUNT(*) AS n FROM ${quote(table)}`); return {tab_name:table,headers:isHeaderless(headers)?[]:headers,headers_json:JSON.stringify(headers),header_row_number:1,imported_record_count:Number(count.n),source_key:groupFor(table)||'operations'}; }

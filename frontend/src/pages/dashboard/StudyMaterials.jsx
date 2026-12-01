@@ -177,7 +177,10 @@ export default function StudyMaterials() {
             <section className="material-viewer-card" role="dialog" aria-modal="true" aria-labelledby="material-viewer-title" onContextMenu={(event) => event.preventDefault()} style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}>
               <header className="material-viewer-header">
                 <div><div className="material-topic">{materialModal.topic}</div><h2 id="material-viewer-title">{materialModal.title}</h2></div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {/^https:\/\//i.test(String(materialModal.oneDriveLink || '')) && <a className="btn-cancel" href={materialModal.oneDriveLink} target="_blank" rel="noreferrer">Open original file</a>}
                 <button type="button" className="btn-cancel" aria-label="Close study material" onClick={closeMaterialModal}><i className="ph-bold ph-x" aria-hidden="true"></i></button>
+                </div>
               </header>
               <div className="material-iframe-container">
                 {materialModal.sourceConflict && !materialModal.error && <div className="alert alert-warning" role="status">This file is assigned to more than one module. If it does not match this topic, please report the link to IPCS.</div>}

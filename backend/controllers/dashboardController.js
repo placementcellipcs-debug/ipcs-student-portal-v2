@@ -16,7 +16,8 @@ const mysqlStudentDriveService = require('../services/mysqlStudentDriveService')
 const mysqlStudentAttendanceService = require('../services/mysqlStudentAttendanceService');
 const mysqlLearningSourceService = require('../services/mysqlLearningSourceService');
 const mysqlStudentAuthService = require('../services/mysqlStudentAuthService');
-const { isMysqlFeatureEnabled } = require('../services/mysqlFeatureFlags');
+const { isMysqlFeatureEnabled, usesSheetTables } = require('../services/mysqlFeatureFlags');
+const mysqlStudentSheetProfileService = require('../services/mysqlStudentSheetProfileService');
 const { formatDateIndia, formatTimeIndia, formatDateTimeIndia, formatDateInputIndia } = require('../utils/portalDateTime');
 const { normalizeDriveId, getEventDriveIds, buildUniqueEventIdIndex } = require('../utils/driveId');
 const { branchMatches } = require('../utils/branchMatching');
@@ -374,6 +375,7 @@ const getDashboardData = async (req, res) => {
         const pendingOnlineAttendanceCount = [...onlineRequestsBySession.values()].filter(request => /pending|review/i.test(request.status)).length;
         
         const upcomingTalentinoSessions = [];
+        const calendarTalentinoSessions = [];
         for (let i = 1; i < schedData.length; i++) {
             const scheduleBranch = readArraySheetField(schedData[i], scheduleHeaders, ['conducted in', 'branch', 'sitting branch'], 2);
             if (branchMatches(scheduleBranch, actualBranch)) {
@@ -384,6 +386,20 @@ const getDashboardData = async (req, res) => {
                 const sessionId = readArraySheetField(schedData[i], scheduleHeaders, ['session id', 'event id', 'event reference'], -1);
                 const inactiveSession = /cancel|delete|reject|inactive|closed/.test(sessionStatus);
                 const sessionTitle = readArraySheetField(schedData[i], scheduleHeaders, ['session title', 'title', 'topic'], -1) || 'Talentino Session';
+                const sessionLocation = readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'meeting link', 'venue'], -1);
+                const sessionDescription = readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1);
+                if (!inactiveSession && parseDateKey(sessionDate)) {
+                    calendarTalentinoSessions.push({
+                        sessionId: sessionId || `TAL-${i}`,
+                        title: sessionTitle,
+                        date: sessionDate,
+                        time: sessionTime,
+                        mode: /online/.test(attendanceMode) ? 'Online' : 'Offline',
+                        branch: scheduleBranch,
+                        location: sessionLocation,
+                        description: sessionDescription,
+                    });
+                }
                 if (!inactiveSession && parseDateKey(sessionDate) && isEventPast(sessionDate, sessionTime, now)) stats.totalConducted++;
                 if (!inactiveSession && parseDateKey(sessionDate) && !isEventPast(sessionDate, sessionTime, now)) {
                     upcomingTalentinoSessions.push({
@@ -403,8 +419,8 @@ const getDashboardData = async (req, res) => {
                         title: sessionTitle === 'Talentino Session' ? 'Talentino Online Session' : sessionTitle,
                         date: sessionDate,
                         time: sessionTime,
-                        location: readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'meeting link', 'venue'], -1),
-                        description: readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1),
+                        location: sessionLocation,
+                        description: sessionDescription,
                         branch: scheduleBranch,
                         status: onlineRequestsBySession.get(sessionId)?.status || '',
                     });
@@ -485,6 +501,25 @@ const getDashboardData = async (req, res) => {
                 tpoInfo = { name: contactData[k][0] || "Placement Officer", phone: contactData[k][1] || "N/A", email: contactData[k][2] || "placement@ipcsglobal.com", sittingBranch: contactData[k][3] || "N/A", assignedBranches: assignedRegion, profilePhoto: contactData[k][6] || "" };
                 break;
             }
+        }
+
+        const calendarEventIds = new Set(events.map((event) => String(event.id || '')));
+        const calendarEventKeys = new Set(events.map((event) => [
+            String(event.date || '').trim(), normalize(event.branch), normalize(event.title),
+        ].join('\u001f')));
+        for (const session of calendarTalentinoSessions) {
+            const id = `TAL-${session.sessionId}`;
+            const key = [String(session.date || '').trim(), normalize(session.branch), normalize(session.title)].join('\u001f');
+            if (calendarEventIds.has(id) || calendarEventKeys.has(key)) continue;
+            events.push({
+                id, date: session.date, time: session.time, branch: session.branch,
+                type: 'Training Session', title: session.title,
+                description: session.description || '',
+                location: session.location || (session.mode === 'Online' ? 'Online' : ''),
+                attendanceMode: session.mode,
+            });
+            calendarEventIds.add(id);
+            calendarEventKeys.add(key);
         }
 
         return res.status(200).json({ success: true, userInfo, stats, appliedJobs, events, attendanceHistory, isScheduledToday, hasMarkedToday, onlineSessions, upcomingTalentinoSessions, pendingOnlineAttendanceCount, vacancies, vacancyAccess, tpoInfo, driveRSVPs });
@@ -901,6 +936,39 @@ const applyForJob = async (req, res) => {
 
 // 4. UPDATE PROFILE (Uses ConnectSheet directly for Batch Updates)
 const updateProfile = async (req, res) => {
+    if (usesSheetTables()) {
+        const email = normalize(req.user?.email);
+        if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+        const { age, gender, studyStatus, completedDate, stream, homeTown, fresherStatus, qualification, linkedin, instagram, placementReq, parentName, parentContact } = req.body || {};
+        const numericAge = Number(age);
+        const savedAge = age && Number.isFinite(numericAge) ? String(numericAge) : 'N/A';
+        try {
+            await mysqlStudentSheetProfileService.updateProfile({
+                email,
+                values: {
+                    homeTown, qualification, stream, fresherStatus, linkedin, instagram, placementReq,
+                    parentName, parentContact, studyStatus: studyStatus || 'Currently Studying',
+                    completedDate: formatDateInputIndia(completedDate) || 'N/A', age: savedAge, gender,
+                },
+            });
+            DatabaseService.flushCache();
+            const rows = await DatabaseService.getSheetData('Data!A:AG', undefined, 0);
+            const row = [...rows].reverse().find((item) => normalize(item[3]) === email);
+            if (!row) throw new Error('The saved profile could not be reloaded from MySQL.');
+            return res.status(200).json({ success: true, message: 'Profile updated successfully!', user: {
+                name: getCol(row, 1, 'Student'), phone: getCol(row, 2, 'N/A'), email: getCol(row, 3), rollNo: getCol(row, 5, 'N/A'),
+                course: getCol(row, 7, 'N/A'), branch: getCol(row, 8, 'N/A'), photo: getCol(row, 9), homeTown: getCol(row, 10, 'N/A'),
+                qualification: getCol(row, 11, 'N/A'), stream: getCol(row, 12, 'N/A'), fresherStatus: getCol(row, 13, 'N/A'),
+                linkedin: getCol(row, 14, 'N/A'), instagram: getCol(row, 15, 'N/A'), placementReq: getCol(row, 16, 'N/A'),
+                parentName: getCol(row, 22, 'N/A'), parentContact: getCol(row, 23, 'N/A'), studyStatus: getCol(row, 24, 'Currently Studying'),
+                completedDate: getCol(row, 25, 'N/A'), age: getCol(row, 26, 'N/A'), gender: getCol(row, 27, 'N/A'),
+                certificate: getCol(row, 28, 'N/A'), vacancyOpen: getCol(row, 29, 'No'), resume: getCol(row, 21, 'N/A'),
+            }});
+        } catch (error) {
+            console.error('MySQL sheet student profile update failed:', error.message);
+            return res.status(error.status || 503).json({ success: false, code: error.code || 'STUDENT_PROFILE_UPDATE_FAILED', message: error.status ? error.message : 'Failed to save your profile to MySQL. Please try again.' });
+        }
+    }
     if (usesMysqlStudentProfile()) {
         const email = normalize(req.user?.email);
         if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
@@ -943,20 +1011,12 @@ const updateProfile = async (req, res) => {
         
         if (targetRowIndex === -1) return res.status(404).json({ success: false, message: "User not found." });
 
-        await DatabaseService.withRetry(() => 
-            googleSheets.spreadsheets.values.batchUpdate({
-                auth, spreadsheetId,
-                requestBody: {
-                    valueInputOption: "RAW",
-                    data: [
-                        { range: `Data!K${targetRowIndex}:Q${targetRowIndex}`, values: [[homeTown || "N/A", qualification || "N/A", stream || "N/A", fresherStatus || "N/A", linkedin || "N/A", instagram || "N/A", placementReq || "N/A"]] },
-                        { range: `Data!W${targetRowIndex}:X${targetRowIndex}`, values: [[parentName || "N/A", parentContact || "N/A"]] },
-                        { range: `Data!Y${targetRowIndex}:Z${targetRowIndex}`, values: [[studyStatus || "Currently Studying", formatDateInputIndia(completedDate) || "N/A"]] },
-                        { range: `Data!AA${targetRowIndex}:AB${targetRowIndex}`, values: [[savedAge, gender || "N/A"]] }
-                    ]
-                }
-            })
-        );
+        await DatabaseService.updateRanges([
+            { range: `Data!K${targetRowIndex}:Q${targetRowIndex}`, values: [[homeTown || "N/A", qualification || "N/A", stream || "N/A", fresherStatus || "N/A", linkedin || "N/A", instagram || "N/A", placementReq || "N/A"]] },
+            { range: `Data!W${targetRowIndex}:X${targetRowIndex}`, values: [[parentName || "N/A", parentContact || "N/A"]] },
+            { range: `Data!Y${targetRowIndex}:Z${targetRowIndex}`, values: [[studyStatus || "Currently Studying", formatDateInputIndia(completedDate) || "N/A"]] },
+            { range: `Data!AA${targetRowIndex}:AB${targetRowIndex}`, values: [[savedAge, gender || "N/A"]] },
+        ]);
 
         // Fetch the newly updated user to return to frontend
         const updatedRows = await DatabaseService.getSheetData("Data!A:AF");
@@ -981,6 +1041,9 @@ const uploadDocument = async (req, res) => {
             ? await mysqlStudentProfileService.getStudentByEmail(email)
             : await findStudent(email);
         if (!student) return res.status(404).json({ success: false, message: 'Student profile was not found.' });
+        if (!process.env.APPS_SCRIPT_PHOTO_URL || !process.env.DRIVE_FOLDER_ID) {
+            return res.status(503).json({ success: false, message: 'File uploads are not configured. Please contact IPCS support.' });
+        }
         const { base64, docType } = req.body;
         const dataUrlMatch = typeof base64 === 'string' && base64.match(/^data:([^;,]+);base64,([\s\S]+)$/i);
         if (!['Photo', 'Resume', 'Certificate'].includes(docType) || !dataUrlMatch) {
@@ -999,7 +1062,7 @@ const uploadDocument = async (req, res) => {
             filename: `${rollNo}_${docType}`, mimeType: uploadMimeType,
             folderName: docType === 'Photo' ? 'Profile Photo' : (docType === 'Resume' ? 'Resumes' : 'Certificates'),
             folderId: process.env.DRIVE_FOLDER_ID, parentFolderId: process.env.DRIVE_FOLDER_ID
-        }, { timeout: 30000 });
+        }, { timeout: 60000 });
         
         const uploadedUrl = String(response.data?.url || '').trim();
         if (!response.data?.success || !uploadedUrl) {
@@ -1015,8 +1078,12 @@ const uploadDocument = async (req, res) => {
             return res.status(200).json({ success: true, message: `${docType} uploaded successfully!`, url: versionedUrl.toString() });
         }
 
-        const { googleSheets, auth } = await connectSheet();
-        const spreadsheetId = DatabaseService.getSpreadsheetId('Data!A:D');
+        if (usesSheetTables()) {
+            await mysqlStudentSheetProfileService.saveDocument({ email, docType, url: versionedUrl.toString() });
+            DatabaseService.flushCache();
+            return res.status(200).json({ success: true, message: `${docType} uploaded successfully!`, url: versionedUrl.toString() });
+        }
+
         const rows = await DatabaseService.getSheetData('Data!A:D');
         let targetRowIndex = -1;
         for (let i = rows.length - 1; i >= 1; i--) {
@@ -1030,13 +1097,9 @@ const uploadDocument = async (req, res) => {
         }
 
         const columnLetter = docType === 'Photo' ? 'J' : (docType === 'Resume' ? 'V' : 'AC');
-        await DatabaseService.withRetry(() => googleSheets.spreadsheets.values.update({
-            auth,
-            spreadsheetId,
-            range: `Data!${columnLetter}${targetRowIndex}`,
-            valueInputOption: 'USER_ENTERED',
-            resource: { values: [[versionedUrl.toString()]] },
-        }));
+        await DatabaseService.updateRanges([
+            { range: `Data!${columnLetter}${targetRowIndex}`, values: [[versionedUrl.toString()]] },
+        ]);
         DatabaseService.flushCache();
 
         return res.status(200).json({ success: true, message: `${docType} uploaded successfully!`, url: versionedUrl.toString() });
@@ -1048,6 +1111,18 @@ const uploadDocument = async (req, res) => {
 
 // 6. UPDATE PASSWORD
 const updatePassword = async (req, res) => {
+    if (usesSheetTables()) {
+        try {
+            const email = normalize(req.user?.email);
+            if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
+            await mysqlStudentSheetProfileService.changePassword({ email, ...req.body });
+            DatabaseService.flushCache();
+            return res.status(200).json({ success: true, message: 'Password updated successfully. Please sign in again on your other devices.' });
+        } catch (error) {
+            console.error('MySQL sheet student password update failed:', error.message);
+            return res.status(error.status || 503).json({ success: false, code: error.code || 'PASSWORD_UPDATE_FAILED', message: error.status ? error.message : 'Failed to save your password to MySQL. Please try again.' });
+        }
+    }
     try {
         const email = normalize(req.user?.email);
         if (!email) return res.status(401).json({ success: false, message: 'Please sign in again.' });
@@ -1088,6 +1163,7 @@ const updatePassword = async (req, res) => {
         
         return res.status(200).json({ success: true, message: "Password updated successfully!" });
     } catch (error) { 
+        console.error('Student password update failed:', error.message);
         return res.status(500).json({ success: false, message: "Failed to update password." }); 
     }
 };

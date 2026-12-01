@@ -33,7 +33,7 @@ const connectDrive = async () => {
 const connectSheet = async () => {
     if (String(process.env.MYSQL_SHEET_ARCHIVE_ENABLED || '').trim().toLowerCase() === 'true') {
         if (!mysqlPool.isEnabled()) throw new Error('MYSQL_SHEET_ARCHIVE_ENABLED requires MYSQL_ENABLED=true.');
-        return { auth: null, googleSheets: mysqlSheetArchive.makeSheetsApi() };
+        return { auth: null, googleSheets: mysqlSheetArchive.createArchiveSheetsApi() };
     }
     if (!connectionPromise) {
         connectionPromise = (async () => {

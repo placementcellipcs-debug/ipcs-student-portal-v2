@@ -178,7 +178,6 @@ export default function StudyMaterials() {
               <header className="material-viewer-header">
                 <div><div className="material-topic">{materialModal.topic}</div><h2 id="material-viewer-title">{materialModal.title}</h2></div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {/^https:\/\//i.test(String(materialModal.oneDriveLink || '')) && <a className="btn-cancel" href={materialModal.oneDriveLink} target="_blank" rel="noreferrer">Open original file</a>}
                 <button type="button" className="btn-cancel" aria-label="Close study material" onClick={closeMaterialModal}><i className="ph-bold ph-x" aria-hidden="true"></i></button>
                 </div>
               </header>
@@ -186,7 +185,7 @@ export default function StudyMaterials() {
                 {materialModal.sourceConflict && !materialModal.error && <div className="alert alert-warning" role="status">This file is assigned to more than one module. If it does not match this topic, please report the link to IPCS.</div>}
                 {isPdfLoading && <div className="material-viewer-state" role="status"><i className="ph ph-spinner animate-spin" aria-hidden="true"></i><span>Opening material securely…</span></div>}
                 {materialModal.error && <div className="material-viewer-error" role="alert"><i className="ph ph-warning-circle" aria-hidden="true"></i><p>{materialModal.error}</p><Link className="btn-action" to={getMaterialReportUrl(materialModal)} onClick={closeMaterialModal}>Report this link</Link></div>}
-                {pdfBlobUrl && !isPdfLoading && <iframe key={`${materialModal.id}:${pdfBlobUrl}`} src={pdfBlobUrl} title={materialModal.title || 'Study material'} allowFullScreen />}
+                {pdfBlobUrl && !isPdfLoading && <iframe key={`${materialModal.id}:${pdfBlobUrl}`} src={pdfBlobUrl} title={materialModal.title || 'Study material'} sandbox="allow-scripts allow-same-origin allow-forms" referrerPolicy="no-referrer" />}
               </div>
             </section>
           </div>

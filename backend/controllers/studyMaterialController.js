@@ -133,7 +133,10 @@ const getStudyMaterialsList = async (req, res) => {
         const materials = markDuplicateSources(allActiveMaterials)
             .filter((material) => materialMatchesStudent(material.course, studentAccess.courses));
 
-        return res.status(200).json({ success: true, materials });
+        // The student list is only a catalogue. Keep source file URLs on the
+        // server and provide an embed URL only when the student opens a file.
+        const studentMaterials = materials.map(({ oneDriveLink, ...material }) => material);
+        return res.status(200).json({ success: true, materials: studentMaterials });
     } catch (error) {
         console.error("Get Study Materials Error:", error.message);
         return res.status(500).json({ success: false, message: "Failed to fetch study materials." });

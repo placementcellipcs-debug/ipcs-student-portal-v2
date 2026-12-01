@@ -202,8 +202,16 @@ const getSpecificTest = async (req, res) => {
                 type === 'technical' ? DatabaseService.getSheetData('Courses!A:B', 300) : Promise.resolve([]),
             ]);
         const isReview = req.body.isReview === true;
-        const hasCompleted = history.slice(1).some((row) => clean(row[3]).toLowerCase() === student.email.toLowerCase()
-            && clean(row[5]).toLowerCase() === (type === 'talentino' ? `Test ${parsedTestNum}`.toLowerCase() : student.course.toLowerCase()));
+        const hasCompleted = history.slice(1).some((row) => {
+            if (clean(row[3]).toLowerCase() !== student.email.toLowerCase()) return false;
+            // Technical results are grouped by the course label saved at the
+            // time of the attempt. Course names can be edited or normalized
+            // later, so that label must not hide an otherwise valid result.
+            // The questions returned below are still limited to the student's
+            // current course access, so this does not grant another course's key.
+            return type === 'technical'
+                || clean(row[5]).toLowerCase() === `Test ${parsedTestNum}`.toLowerCase();
+        });
         if (isReview && !hasCompleted) return res.status(403).json({ success: false, message: 'Complete this assessment before opening its answer review.' });
 
         if (!isReview && type === 'talentino' && parsedTestNum > 1) {

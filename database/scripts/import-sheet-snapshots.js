@@ -20,6 +20,12 @@ const tpoEnv = dotenv.parse(fs.readFileSync(path.join(tpoBackend, '.env')));
 const requestedSpreadsheetIds = new Set(
     String(process.env.MYSQL_SHEET_IMPORT_IDS || '').split(',').map(value => value.trim()).filter(Boolean),
 );
+const preserveSheetValues = String(process.env.MYSQL_PRESERVE_SHEET_VALUES || '').toLowerCase() === 'true';
+const headerlessTabs = new Set([
+    'Courses', 'Batches', 'Topics', 'Sessions', 'Topic_Progress', 'Diary', 'Trainer_Remarks',
+    'Assignments', 'Assessments', 'Assessment_Results', 'Activities', 'Certificate_Requests',
+    'Certificates', 'Attendance_Corrections', 'Audit_Log',
+]);
 const readOnlyScope = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
 const studentAuth = new google.auth.GoogleAuth({
     keyFile: path.join(studentBackend, 'google-credentials.json'),
@@ -95,10 +101,27 @@ function normalizeHeader(header) {
     return String(header || '').normalize('NFKC').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
+function uniqueHeaders(headers) {
+    const values = headers.map(value => String(value ?? ''));
+    const totals = new Map();
+    for (const value of values) {
+        const key = value.toLocaleLowerCase();
+        totals.set(key, (totals.get(key) || 0) + 1);
+    }
+    const seen = new Map();
+    return values.map((value, index) => {
+        if (!value) return `Column ${index + 1}`;
+        const key = value.toLocaleLowerCase();
+        const count = (seen.get(key) || 0) + 1;
+        seen.set(key, count);
+        return totals.get(key) > 1 ? `${value} ${count}` : value;
+    });
+}
+
 function makeFields(headers, cells) {
     const fields = {};
     for (let index = 0; index < headers.length; index += 1) {
-        const rawName = String(headers[index] || '').trim();
+        const rawName = String(headers[index] ?? '');
         if (!rawName) continue;
         const baseName = rawName;
         let name = baseName;
@@ -251,11 +274,16 @@ async function main() {
             for (const [sheetIndex, sheet] of sheets.entries()) {
                 const tabName = sheet.properties.title;
                 const rows = response.data.valueRanges?.[sheetIndex]?.values || [];
-                const headerRowIndex = rows.findIndex(isNonemptyRow);
+                const leaveEmptyForLater = headerlessTabs.has(tabName);
+                const headerRowIndex = leaveEmptyForLater ? -1 : rows.findIndex(isNonemptyRow);
                 const rowWidth = rows.reduce((width, row) => Math.max(width, (row || []).length), 0);
-                const headers = headerRowIndex >= 0
+                let rawHeaders = headerRowIndex >= 0
                     ? Array.from({ length: rowWidth }, (_, index) => String(rows[headerRowIndex]?.[index] ?? ''))
                     : [];
+                if (tabName === 'EmailQuotaUsage' && headerRowIndex === 0) {
+                    rawHeaders = rawHeaders.map((value, index) => index < 9 ? `Column ${columnLabel(index + 1)}` : value);
+                }
+                const headers = rawHeaders.length ? uniqueHeaders(rawHeaders) : [];
                 const headerRowNumber = headerRowIndex >= 0 ? headerRowIndex + 1 : null;
                 const manifest = [sourceKey, tabName, JSON.stringify(source.sources), JSON.stringify(headers), headerRowNumber, 0, runId];
                 const [previousManifests] = await pool.execute(
@@ -297,7 +325,9 @@ async function main() {
                     // every saved row to the widest returned row in this tab so
                     // blank cells remain explicit and interior positions align.
                     const originalCells = Array.from({ length: rowWidth }, (_, index) => rows[rowIndex]?.[index] ?? '');
-                    const passwordResult = await protectPasswordFields(headers, originalCells, sourceKey, tabName);
+                    const passwordResult = preserveSheetValues
+                        ? { cells: originalCells, hashed: 0, unsupported: 0 }
+                        : await protectPasswordFields(headers, originalCells, sourceKey, tabName);
                     passwordHashCount += passwordResult.hashed;
                     unsupportedPasswordHashCount += passwordResult.unsupported;
                     const cells = passwordResult.cells;

@@ -15,6 +15,11 @@ const tpoEnv = dotenv.parse(fs.readFileSync(path.join(tpoBackend, '.env')));
 const requestedSpreadsheetIds = new Set(
   String(process.env.MYSQL_SHEET_VERIFY_IDS || '').split(',').map(value => value.trim()).filter(Boolean),
 );
+const headerlessTabs = new Set([
+  'Courses', 'Batches', 'Topics', 'Sessions', 'Topic_Progress', 'Diary', 'Trainer_Remarks',
+  'Assignments', 'Assessments', 'Assessment_Results', 'Activities', 'Certificate_Requests',
+  'Certificates', 'Attendance_Corrections', 'Audit_Log',
+]);
 const scopes = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
 const studentAuth = new google.auth.GoogleAuth({
   keyFile: path.join(studentBackend, 'google-credentials.json'),
@@ -57,6 +62,34 @@ function isNonemptyRow(row) {
   return (row || []).some(value => String(value ?? '') !== '');
 }
 
+function uniqueHeaders(headers) {
+  const values = headers.map(value => String(value ?? ''));
+  const totals = new Map();
+  for (const value of values) {
+    const key = value.toLocaleLowerCase();
+    totals.set(key, (totals.get(key) || 0) + 1);
+  }
+  const seen = new Map();
+  return values.map((value, index) => {
+    if (!value) return `Column ${index + 1}`;
+    const key = value.toLocaleLowerCase();
+    const count = (seen.get(key) || 0) + 1;
+    seen.set(key, count);
+    return totals.get(key) > 1 ? `${value} ${count}` : value;
+  });
+}
+
+function columnLabel(columnNumber) {
+  let value = Math.max(1, Number(columnNumber) || 1);
+  let label = '';
+  while (value > 0) {
+    value -= 1;
+    label = String.fromCharCode(65 + (value % 26)) + label;
+    value = Math.floor(value / 26);
+  }
+  return label;
+}
+
 function columnLabel(columnNumber) {
   let value = Math.max(1, Number(columnNumber) || 1);
   let label = '';
@@ -87,19 +120,17 @@ function passwordColumns(headers) {
   }));
 }
 
-function equalExceptPasswordCells(actual, stored, secretColumns) {
+function equalCells(actual, stored) {
   const left = normalizeCells(actual);
   const right = normalizeCells(stored);
   if (left.length !== right.length) {
     const length = Math.max(left.length, right.length);
     for (let index = 0; index < length; index += 1) {
-      if (secretColumns.has(index)) continue;
       if ((left[index] ?? '') !== (right[index] ?? '')) return false;
     }
     return true;
   }
   for (let index = 0; index < left.length; index += 1) {
-    if (secretColumns.has(index)) continue;
     if (left[index] !== right[index]) return false;
   }
   return true;
@@ -131,7 +162,7 @@ async function main() {
     missingArchivedRows: 0,
     extraArchivedRows: 0,
     rowsWithValueDifferences: 0,
-    passwordCellsExcludedFromLiteralComparison: 0,
+    passwordCellsComparedLiterally: 0,
     whitespaceOnlyRowsSkippedBySnapshot: 0,
     tabsExceedingSnapshotColumnRange: 0,
   };
@@ -159,11 +190,16 @@ async function main() {
       for (const [index, sheet] of sheets.entries()) {
         const tabName = sheet.properties.title;
         const rows = response.data.valueRanges?.[index]?.values || [];
-        const headerIndex = rows.findIndex(isNonemptyRow);
+        const leaveEmptyForLater = headerlessTabs.has(tabName);
+        const headerIndex = leaveEmptyForLater ? -1 : rows.findIndex(isNonemptyRow);
         const rowWidth = rows.reduce((width, row) => Math.max(width, (row || []).length), 0);
-        const headers = headerIndex >= 0
+        let rawHeaders = headerIndex >= 0
           ? Array.from({ length: rowWidth }, (_, columnIndex) => String(rows[headerIndex]?.[columnIndex] ?? ''))
           : [];
+        if (tabName === 'EmailQuotaUsage' && headerIndex === 0) {
+          rawHeaders = rawHeaders.map((value, columnIndex) => columnIndex < 9 ? `Column ${columnLabel(columnIndex + 1)}` : value);
+        }
+        const headers = rawHeaders.length ? uniqueHeaders(rawHeaders) : [];
         const secretColumns = passwordColumns(headers);
         const sourceRows = new Map();
         let whitespaceOnlyRowsSkipped = 0;
@@ -197,14 +233,13 @@ async function main() {
           report.liveDataRows += 1;
           const archived = archivedByRow.get(rowNumber);
           if (!archived) { missing += 1; continue; }
-          if (equalExceptPasswordCells(sourceRow, archived, secretColumns)) matched += 1;
+          if (equalCells(sourceRow, archived)) matched += 1;
           else {
             differing += 1;
             const sourceCells = normalizeCells(sourceRow);
             const archivedCells = normalizeCells(archived);
             const columnCount = Math.max(sourceCells.length, archivedCells.length, headers.length);
             for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
-              if (secretColumns.has(columnIndex)) continue;
               if ((sourceCells[columnIndex] ?? '') === (archivedCells[columnIndex] ?? '')) continue;
               const name = headers[columnIndex] || `column_${columnIndex + 1}`;
               changedColumns.set(name, (changedColumns.get(name) || 0) + 1);
@@ -220,7 +255,7 @@ async function main() {
         report.missingArchivedRows += missing;
         report.extraArchivedRows += extra;
         report.rowsWithValueDifferences += differing;
-        report.passwordCellsExcludedFromLiteralComparison += passwordCells;
+        report.passwordCellsComparedLiterally += passwordCells;
         report.whitespaceOnlyRowsSkippedBySnapshot += whitespaceOnlyRowsSkipped;
         const sourceColumnCount = Number(sheet.properties.gridProperties?.columnCount || 0);
         if (sourceColumnCount > 18278) report.tabsExceedingSnapshotColumnRange += 1;
@@ -232,7 +267,7 @@ async function main() {
           extraRows: extra,
           rowsWithValueDifferences: differing,
           changedColumns: Object.fromEntries([...changedColumns].sort((left, right) => right[1] - left[1])),
-          passwordCellsExcluded: passwordCells,
+          passwordCellsComparedLiterally: passwordCells,
           whitespaceOnlyRowsSkipped,
           sourceColumnsBeyondCapturedRange: sourceColumnCount > 18278,
         });
@@ -250,8 +285,8 @@ async function main() {
       }
     }
     if (!passed) process.exitCode = 1;
-    else console.log('All non-password visible cell values and source row positions match the database snapshot.');
-    console.log('Password values were not printed or compared literally. No spreadsheet values were written.');
+    else console.log('All visible cell values and source row positions match the database snapshot.');
+    console.log('Password values were checked for exact equality but never displayed. No spreadsheet values were written.');
   } finally {
     await mysqlPool.close();
   }

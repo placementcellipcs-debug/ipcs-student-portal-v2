@@ -5,34 +5,41 @@ require(require.resolve('dotenv', { paths: [studentBackend] })).config({ path: p
 const mysqlPool = require(path.join(studentBackend, 'config/mysqlPool'));
 
 const quote = value => `\`${String(value).replace(/`/g, '``')}\``;
-const slug = value => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-  .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unnamed';
+const defaultSourceKeys = [
+  'shared_student_data', 'shared_placement', 'shared_learning', 'shared_operations',
+  'student_gamepal', 'tpo_design', 'tpo_asset',
+];
+const sourceKeys = new Set(
+  String(process.env.MYSQL_SHEET_TABLE_SOURCE_KEYS || defaultSourceKeys.join(','))
+    .split(',').map(value => value.trim()).filter(Boolean),
+);
 
-function tableNameFor(sourceKey, tabName) {
-  const digest = crypto.createHash('sha256').update(`${sourceKey}\0${tabName}`).digest('hex').slice(0, 10);
-  const readable = `sheet_${slug(sourceKey)}_${slug(tabName)}`.slice(0, 53).replace(/_+$/g, '');
-  return `${readable}_${digest}`.slice(0, 64);
+function tableNameFor(_sourceKey, tabName) {
+  return String(tabName);
 }
+
+const splitDashboardRows = [4, 12, 29, 32, 35];
+const headerlessTabs = new Set([
+  'Courses', 'Batches', 'Topics', 'Sessions', 'Topic_Progress', 'Diary', 'Trainer_Remarks',
+  'Assignments', 'Assessments', 'Assessment_Results', 'Activities', 'Certificate_Requests',
+  'Certificates', 'Attendance_Corrections', 'Audit_Log',
+]);
 
 function columnMapFor(headers) {
-  const used = new Set(['source_row_number', 'raw_cells_json', 'row_fingerprint', 'source_import_run_id']);
-  return (headers || []).map((header, index) => {
-    let base = slug(header) === 'unnamed' ? `column_${String(index + 1).padStart(3, '0')}` : slug(header);
-    base = base.slice(0, 48).replace(/_+$/g, '') || `column_${String(index + 1).padStart(3, '0')}`;
-    let name = base;
-    let suffix = 2;
-    while (used.has(name)) name = `${base.slice(0, 44)}_${suffix++}`;
-    used.add(name);
-    return { index, original_header: String(header ?? ''), column_name: name };
-  });
+  const map = (headers || []).map((header, index) => ({
+    index,
+    original_header: String(header ?? ''),
+    column_name: String(header ?? '') || `Column ${index + 1}`,
+  }));
+  return map.length ? map : [{ index: null, original_header: '', column_name: '__headers_later__' }];
 }
 
-function stageNameFor(targetName, runSuffix) {
-  return `${targetName.slice(0, 51)}_n${runSuffix}`.slice(0, 64);
+function stageNameFor(_targetName, runSuffix, index) {
+  return `__sheet_stage_${runSuffix}_${String(index).padStart(3, '0')}`;
 }
 
-function backupNameFor(targetName, runSuffix) {
-  return `${targetName.slice(0, 51)}_b${runSuffix}`.slice(0, 64);
+function backupNameFor(_targetName, runSuffix, index) {
+  return `__sheet_backup_${runSuffix}_${String(index).padStart(3, '0')}`;
 }
 
 async function tableExists(pool, tableName) {
@@ -46,10 +53,9 @@ async function tableExists(pool, tableName) {
 function createTableSql(tableName, columnMap) {
   const headerColumns = columnMap.map(column => `${quote(column.column_name)} LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL`);
   return `CREATE TABLE ${quote(tableName)} (
-    source_row_number INT UNSIGNED NOT NULL PRIMARY KEY,
-    raw_cells_json JSON NOT NULL,
-    row_fingerprint CHAR(64) NOT NULL,
-    source_import_run_id CHAR(36) NOT NULL${headerColumns.length ? `,\n    ${headerColumns.join(',\n    ')}` : ''}
+    source_row_number INT UNSIGNED NOT NULL,
+    PRIMARY KEY (source_row_number),
+    ${headerColumns.join(',\n    ')}
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`;
 }
 
@@ -57,6 +63,67 @@ function unpackRow(row) {
   const parsed = typeof row.row_data_json === 'string' ? JSON.parse(row.row_data_json) : row.row_data_json;
   const cells = Array.isArray(parsed?.cells) ? parsed.cells : [];
   return { cells, raw: JSON.stringify(cells) };
+}
+
+function parseJson(value) {
+  return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
+function nonempty(cells) {
+  return (cells || []).some(value => String(value ?? '') !== '');
+}
+
+function makeTableSpecs(manifest, records) {
+  const sourceHeaders = parseJson(manifest.headers_json) || [];
+  const sourceRows = records.map(row => ({
+    rowNumber: Number(row.sheet_row_number),
+    cells: unpackRow(row).cells,
+  }));
+
+  if (headerlessTabs.has(String(manifest.tab_name))) {
+    return [{ tableName: String(manifest.tab_name), manifest, headers: [], rows: [], sourceTab: String(manifest.tab_name), headerRowNumber: null }];
+  }
+
+  if (String(manifest.tab_name) === 'Mail_Usage_Dashboard') {
+    return splitDashboardRows.map((headerRowNumber, index) => {
+      const nextHeader = splitDashboardRows[index + 1] || Infinity;
+      const headerCells = headerRowNumber === Number(manifest.header_row_number)
+        ? sourceHeaders
+        : sourceRows.find(row => row.rowNumber === headerRowNumber)?.cells || [];
+      const width = headerCells.length;
+      const rows = sourceRows
+        .filter(row => row.rowNumber < nextHeader && row.rowNumber !== headerRowNumber && nonempty(row.cells)
+          && (index === 0 || row.rowNumber > headerRowNumber))
+        .map(row => ({ rowNumber: row.rowNumber, cells: Array.from({ length: width }, (_, col) => row.cells[col] ?? '') }));
+      return {
+        tableName: `Mail_Usage_Dashboard_Row${headerRowNumber}`,
+        manifest,
+        headers: headerCells,
+        rows,
+        sourceTab: String(manifest.tab_name),
+        headerRowNumber,
+      };
+    });
+  }
+
+  if (String(manifest.tab_name) === 'EmailQuotaUsage') {
+    const headers = sourceHeaders.slice(9, 18);
+    const rows = sourceRows
+      .filter(row => row.rowNumber > Number(manifest.header_row_number || 1) && nonempty(row.cells.slice(9, 18)))
+      .map(row => ({ rowNumber: row.rowNumber, cells: row.cells.slice(9, 18) }));
+    return [
+      { tableName: 'EmailQuotaUsage_A_I', manifest, headers: [], rows: [], sourceTab: String(manifest.tab_name), headerRowNumber: null },
+      { tableName: 'EmailQuotaUsage_J_R', manifest, headers, rows, sourceTab: String(manifest.tab_name), headerRowNumber: Number(manifest.header_row_number || 1) },
+    ];
+  }
+
+  return [{
+    tableName: tableNameFor(manifest.source_key, manifest.tab_name), manifest,
+    headers: sourceHeaders,
+    rows: sourceRows.map(row => ({ rowNumber: row.rowNumber, cells: row.cells })),
+    sourceTab: String(manifest.tab_name),
+    headerRowNumber: manifest.header_row_number == null ? null : Number(manifest.header_row_number),
+  }];
 }
 
 function normalizeWorkbookSources(value) {
@@ -75,17 +142,33 @@ async function main() {
   try {
     const [[db]] = await pool.query('SELECT DATABASE() AS database_name');
     const databaseName = String(db?.database_name || '');
-    const [manifests] = await pool.query(
-      `SELECT source_key, tab_name, workbook_sources, headers_json, imported_record_count, imported_run_id
+    const [allManifests] = await pool.query(
+      `SELECT source_key, tab_name, workbook_sources, headers_json, header_row_number, imported_record_count, imported_run_id
          FROM source_sheet_manifest ORDER BY source_key, tab_name`,
     );
-    const [[summary]] = await pool.query(
-      'SELECT COUNT(*) AS tabs, COALESCE(SUM(imported_record_count), 0) AS rows_total FROM source_sheet_manifest',
-    );
+    const manifests = allManifests.filter(row => sourceKeys.has(String(row.source_key)));
+    const rowTotal = manifests.reduce((sum, row) => sum + Number(row.imported_record_count || 0), 0);
+    const specs = [];
+    for (const manifest of manifests) {
+      const [records] = await pool.execute(
+        `SELECT sheet_row_number, row_data_json FROM source_sheet_records
+          WHERE source_key = ? AND tab_name = ? ORDER BY sheet_row_number`,
+        [manifest.source_key, manifest.tab_name],
+      );
+      specs.push(...makeTableSpecs(manifest, records));
+    }
+    const duplicateTableNames = new Map();
+    for (const spec of specs) {
+      const key = spec.tableName.toLocaleLowerCase();
+      if (duplicateTableNames.has(key)) {
+        throw new Error(`The selected sheets contain duplicate table names: ${duplicateTableNames.get(key)} and ${spec.tableName}.`);
+      }
+      duplicateTableNames.set(key, spec.tableName);
+    }
     console.log(JSON.stringify({ mode: apply ? 'apply' : 'plan', database: databaseName,
-      tabs: Number(summary.tabs || 0), nonHeaderRows: Number(summary.rows_total || 0),
-      plannedTables: manifests.map(row => ({ source: row.source_key, tab: row.tab_name,
-        table: tableNameFor(row.source_key, row.tab_name), rows: Number(row.imported_record_count || 0) })) }, null, 2));
+      sourceKeys: [...sourceKeys], tabs: manifests.length, nonHeaderRows: rowTotal,
+      plannedTables: specs.map(spec => ({ source: spec.manifest.source_key, tab: spec.sourceTab,
+        headerRow: spec.headerRowNumber, table: spec.tableName, columns: spec.headers.length, rows: spec.rows.length })) }, null, 2));
     if (!apply) return;
     if (!databaseName || confirmation !== databaseName) {
       throw new Error('Refusing to write. Re-run with --confirm-database=<the exact database name shown above>.');
@@ -108,63 +191,56 @@ async function main() {
 
     const suffix = crypto.randomBytes(4).toString('hex');
     const created = [];
-    for (const manifest of manifests) {
-      const headers = typeof manifest.headers_json === 'string' ? JSON.parse(manifest.headers_json) : manifest.headers_json;
+    for (const [manifestIndex, spec] of specs.entries()) {
+      const manifest = spec.manifest;
+      const headers = spec.headers;
       const columnMap = columnMapFor(headers || []);
-      const targetName = tableNameFor(manifest.source_key, manifest.tab_name);
-      const stageName = stageNameFor(targetName, suffix);
-      const backupName = backupNameFor(targetName, suffix);
+      const targetName = spec.tableName;
+      const stageName = stageNameFor(targetName, suffix, manifestIndex);
+      const backupName = backupNameFor(targetName, suffix, manifestIndex);
       await pool.query(`DROP TABLE IF EXISTS ${quote(stageName)}`);
       await pool.query(createTableSql(stageName, columnMap));
 
       try {
-      let lastRow = 0;
       let copied = 0;
-      const fields = ['source_row_number', 'raw_cells_json', 'row_fingerprint', 'source_import_run_id', ...columnMap.map(column => column.column_name)];
+      const fields = ['source_row_number', ...columnMap.map(column => column.column_name)];
       const insertSql = `INSERT INTO ${quote(stageName)} (${fields.map(quote).join(', ')}) VALUES ?`;
-      while (true) {
-        const [rows] = await pool.execute(
-          `SELECT sheet_row_number, row_data_json, row_fingerprint, imported_run_id
-             FROM source_sheet_records WHERE source_key = ? AND tab_name = ? AND sheet_row_number > ?
-            ORDER BY sheet_row_number LIMIT 250`,
-          [manifest.source_key, manifest.tab_name, lastRow],
-        );
-        if (!rows.length) break;
-        const values = rows.map(row => {
-          const unpacked = unpackRow(row);
-          return [Number(row.sheet_row_number), unpacked.raw, String(row.row_fingerprint), String(row.imported_run_id),
-            ...columnMap.map(column => String(unpacked.cells[column.index] ?? ''))];
-        });
+      for (let start = 0; start < spec.rows.length; start += 250) {
+        const rows = spec.rows.slice(start, start + 250);
+        const values = rows.map(row => [row.rowNumber,
+          ...columnMap.map(column => column.index === null ? '' : String(row.cells[column.index] ?? ''))]);
         await pool.query(insertSql, [values]);
-        const batchLastRow = Number(rows[rows.length - 1].sheet_row_number);
+        const batchFirstRow = rows[0].rowNumber;
+        const batchLastRow = rows[rows.length - 1].rowNumber;
         const [stagedRows] = await pool.execute(
-          `SELECT source_row_number, raw_cells_json, row_fingerprint FROM ${quote(stageName)}
-            WHERE source_row_number BETWEEN ? AND ? ORDER BY source_row_number`,
-          [Number(rows[0].sheet_row_number), batchLastRow],
+          `SELECT source_row_number, ${columnMap.map(column => quote(column.column_name)).join(', ')} FROM ${quote(stageName)}
+            WHERE source_row_number BETWEEN ? AND ? ORDER BY source_row_number`, [batchFirstRow, batchLastRow],
         );
         if (stagedRows.length !== rows.length) throw new Error(`Row verification count mismatch for ${manifest.source_key}/${manifest.tab_name}.`);
         for (let index = 0; index < rows.length; index += 1) {
           const sourceRow = rows[index];
           const stagedRow = stagedRows[index];
-          const expectedCells = unpackRow(sourceRow).cells;
-          const stagedCells = typeof stagedRow.raw_cells_json === 'string' ? JSON.parse(stagedRow.raw_cells_json) : stagedRow.raw_cells_json;
-          if (Number(stagedRow.source_row_number) !== Number(sourceRow.sheet_row_number)
-            || String(stagedRow.row_fingerprint) !== String(sourceRow.row_fingerprint)
-            || JSON.stringify(stagedCells) !== JSON.stringify(expectedCells)) {
-            throw new Error(`Cell-value or fingerprint mismatch for ${manifest.source_key}/${manifest.tab_name}, row ${sourceRow.sheet_row_number}.`);
+          const valuesMatch = columnMap.every(column => column.index === null
+            || String(stagedRow[column.column_name] ?? '') === String(sourceRow.cells[column.index] ?? ''));
+          if (Number(stagedRow.source_row_number) !== sourceRow.rowNumber || !valuesMatch) {
+            throw new Error(`Cell-value mismatch for ${manifest.source_key}/${manifest.tab_name}, row ${sourceRow.rowNumber}.`);
           }
         }
         copied += rows.length;
-        lastRow = batchLastRow;
       }
       const [[actual]] = await pool.query(`SELECT COUNT(*) AS row_count FROM ${quote(stageName)}`);
-      if (Number(actual.row_count) !== Number(manifest.imported_record_count)) {
-        throw new Error(`Row-count mismatch for ${manifest.source_key}/${manifest.tab_name}: archive ${manifest.imported_record_count}, new table ${actual.row_count}.`);
+      if (Number(actual.row_count) !== spec.rows.length) {
+        throw new Error(`Row-count mismatch for ${manifest.source_key}/${manifest.tab_name}: planned ${spec.rows.length}, new table ${actual.row_count}.`);
       }
+      // Keep the source row number only while staging so we can verify source
+      // order. Final sheet tables expose only the sheet's columns; phpMyAdmin
+      // should not need to browse an invisible primary key.
+      await pool.query(`ALTER TABLE ${quote(stageName)} DROP PRIMARY KEY, DROP COLUMN ${quote('source_row_number')}`);
       const exists = await tableExists(pool, targetName);
       if (exists) {
         if (await tableExists(pool, backupName)) throw new Error(`Backup table ${backupName} already exists; refusing to overwrite it.`);
         await pool.query(`RENAME TABLE ${quote(targetName)} TO ${quote(backupName)}, ${quote(stageName)} TO ${quote(targetName)}`);
+        await pool.query(`DROP TABLE ${quote(backupName)}`);
       } else {
         await pool.query(`RENAME TABLE ${quote(stageName)} TO ${quote(targetName)}`);
       }
@@ -175,30 +251,20 @@ async function main() {
          ON DUPLICATE KEY UPDATE table_name = VALUES(table_name), workbook_sources = VALUES(workbook_sources),
            headers_json = VALUES(headers_json), column_map_json = VALUES(column_map_json),
            imported_record_count = VALUES(imported_record_count), rebuilt_run_id = VALUES(rebuilt_run_id), rebuilt_at = CURRENT_TIMESTAMP`,
-        [manifest.source_key, manifest.tab_name, targetName,
+        [manifest.source_key, targetName, targetName,
           normalizeWorkbookSources(manifest.workbook_sources),
-          JSON.stringify(headers || []), JSON.stringify(columnMap), copied, String(manifest.imported_run_id)],
+          JSON.stringify({ sourceTab: spec.sourceTab, sourceHeaderRow: spec.headerRowNumber, headers }), JSON.stringify(columnMap), copied, String(manifest.imported_run_id)],
       );
-      created.push({ source: manifest.source_key, tab: manifest.tab_name, table: targetName, rows: copied });
+      created.push({ source: manifest.source_key, tab: spec.sourceTab, table: targetName, rows: copied });
       console.log(`Rebuilt ${targetName}: ${copied} rows.`);
       } catch (error) {
         await pool.query(`DROP TABLE IF EXISTS ${quote(stageName)}`).catch(() => {});
         throw error;
       }
     }
-    let oldProjectionBackupsRemoved = 0;
-    if (discardOldProjections) {
-      const [oldProjectionBackups] = await pool.query(
-        `SELECT table_name FROM information_schema.tables
-          WHERE table_schema = DATABASE() AND table_name REGEXP '^sheet_.*_b[0-9a-f]{8}$'`,
-      );
-      for (const backup of oldProjectionBackups) await pool.query(`DROP TABLE ${quote(backup.table_name)}`);
-      oldProjectionBackupsRemoved = oldProjectionBackups.length;
-    }
     console.log(JSON.stringify({ status: 'complete', database: databaseName, tables: created.length,
       rows: created.reduce((sum, entry) => sum + entry.rows, 0),
-      replacedTablesBackedUp: !discardOldProjections,
-      oldProjectionBackupsRemoved }, null, 2));
+      replacedTablesBackedUp: false, sourceKeys: [...sourceKeys] }, null, 2));
   } finally {
     if (rebuildLockAcquired) {
       const databaseName = String(process.env.MYSQL_DATABASE || '').trim();

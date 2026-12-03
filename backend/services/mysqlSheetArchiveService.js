@@ -178,7 +178,7 @@ async function write(range, matrix, operation = 'update') {
     if (!target) throw new Error('Referral mailing ledger row was not found in EmailQueue.');
     const next=[...target.cells];for(const [i,v] of (rows[0]||[]).entries()) if(p.startColumn+i<next.length)next[p.startColumn+i]=v??'';
     const context={referralMailLedger:makeFields(referralHeaders,next)};
-    const [result]=await mysqlPool.execute('UPDATE EmailQueue SET Context=?, Status=?, UpdatedAt=?, LastError=? WHERE ID=? AND Category=\'ReferralLedger\' LIMIT 1',[JSON.stringify(context),String(next[3]||''),String(next[8]||''),String(next[9]||''),target.id]);
+    const [result]=await mysqlPool.query('UPDATE EmailQueue SET Context=?, Status=?, UpdatedAt=?, LastError=? WHERE ID=? AND Category=\'ReferralLedger\' LIMIT 1',[JSON.stringify(context),String(next[3]||''),String(next[8]||''),String(next[9]||''),target.id]);
     return {updatedCells:(rows[0]||[]).length,updatedRows:Number(result.affectedRows||0),updatedRange:range,operation};
   }
   if (normalizeTab(p.tabName) === normalizeTab('EmailQuotaUsage')) {
@@ -199,12 +199,12 @@ async function write(range, matrix, operation = 'update') {
     if (!old) {
       const cells = Array(headers.length).fill('');
       rows[i].forEach((v, j) => { if (p.startColumn + j < cells.length) cells[p.startColumn+j] = v ?? ''; });
-      await mysqlPool.execute(`INSERT INTO ${quote(table)} (${headers.map(quote).join(',')}) VALUES (${headers.map(()=>'?').join(',')})`, cells.map(v => String(v ?? '')));
+      await mysqlPool.query(`INSERT INTO ${quote(table)} (${headers.map(quote).join(',')}) VALUES (${headers.map(()=>'?').join(',')})`, cells.map(v => String(v ?? '')));
       changed++; continue;
     }
     const next = headers.map((h,j) => j >= p.startColumn && j < p.startColumn + rows[i].length ? String(rows[i][j-p.startColumn] ?? '') : String(old[h] ?? ''));
     const predicates = headers.map(h => `${quote(h)} <=> ?`).join(' AND ');
-    const [result] = await mysqlPool.execute(`UPDATE ${quote(table)} SET ${headers.map(h=>`${quote(h)} = ?`).join(',')} WHERE ${predicates} LIMIT 1`, [...next, ...headers.map(h=>old[h])]);
+    const [result] = await mysqlPool.query(`UPDATE ${quote(table)} SET ${headers.map(h=>`${quote(h)} = ?`).join(',')} WHERE ${predicates} LIMIT 1`, [...next, ...headers.map(h=>old[h])]);
     changed += Number(result.affectedRows || 0);
   }
   return { updatedCells: rows.reduce((n,row)=>n+row.length,0), updatedRows: changed, updatedRange: range, operation };
@@ -214,7 +214,7 @@ async function appendRows(tabName, inputRows) {
     const queueHeaders=await columnsFor('EmailQueue'), index=new Map(queueHeaders.map((h,i)=>[h,i]));
     for(const row of inputRows||[]){const record=makeFields(referralHeaders,row);const key=String(record['Idempotency Key']||`referral:${Date.now()}:${Math.random()}`);const queueRow=Array(queueHeaders.length).fill('');const set=(h,v)=>{const i=index.get(h);if(i!==undefined)queueRow[i]=String(v??'');};
       set('ID',key);set('Category','ReferralLedger');set('EmailCategory','referral-monthly');set('Payload','');set('Context',JSON.stringify({referralMailLedger:record}));set('Status',record.Status||'SENDING');set('Attempts','0');set('NextAttemptAt','');set('CreatedAt',record['Updated At']||new Date().toISOString());set('UpdatedAt',record['Updated At']||new Date().toISOString());set('LastError',record.Error||'');set('Provider','internal');set('LogName',record.Branch||'');set('LogEmail',record.Recipient||'');set('MailType','Monthly student referral report');
-      await mysqlPool.execute(`INSERT INTO EmailQueue (${queueHeaders.map(quote).join(',')}) VALUES (${queueHeaders.map(()=>'?').join(',')})`,queueRow);
+      await mysqlPool.query(`INSERT INTO EmailQueue (${queueHeaders.map(quote).join(',')}) VALUES (${queueHeaders.map(()=>'?').join(',')})`,queueRow);
     }
     const [[count]]=await mysqlPool.query("SELECT COUNT(*) AS n FROM EmailQueue WHERE Category='ReferralLedger'");return{firstRow:Number(count.n)+1,count:(inputRows||[]).length};
   }
@@ -239,7 +239,7 @@ async function appendRows(tabName, inputRows) {
 }
 async function append(range, input) { const p=parseRange(range), rows=Array.isArray(input?.[0])?input:[input||[]]; if(normalizeTab(p.tabName)===normalizeTab('EmailQuotaUsage')){const physical=p.startColumn<9?'EmailQuotaUsage_A_I':'EmailQuotaUsage_J_R';const local=p.startColumn<9?0:9;const inserted=await appendRows(physical,rows);return{updates:{updatedRows:inserted.count,updatedRange:`${physical}!${columnLabel(local)}${inserted.firstRow}`}};}const inserted=await appendRows(p.tabName, rows.map(row=>[...Array(p.startColumn).fill(''),...row])); return {updates:{updatedRows:inserted.count,updatedRange:`${p.tabName}!A${inserted.firstRow}`}}; }
 async function clear(range) { const p=parseRange(range), data=await records(p.tabName,Math.max(0,p.startRow-2),p.endRow?Math.max(0,p.endRow-p.startRow+1):1000000); const width=Math.max(1,(p.endColumn??data.headers.length-1)-p.startColumn+1); for(let i=0;i<data.rows.length;i++){const rowNum=p.startRow+i;if(rowNum===1)continue;const blanks=Array(width).fill('');await write(`${p.tabName}!${columnLabel(p.startColumn)}${rowNum}`,blanks,'clear');} return true; }
-async function deleteRow(tabName, rowNumber) { const data=await records(tabName,Number(rowNumber)-2,1); if (!data.rows.length) return false; const old=data.rows[0], pred=data.headers.map(h=>`${quote(h)} <=> ?`).join(' AND '); await mysqlPool.execute(`DELETE FROM ${quote(data.table)} WHERE ${pred} LIMIT 1`,old); return true; }
+async function deleteRow(tabName, rowNumber) { const data=await records(tabName,Number(rowNumber)-2,1); if (!data.rows.length) return false; const old=data.rows[0], pred=data.headers.map(h=>`${quote(h)} <=> ?`).join(' AND '); await mysqlPool.query(`DELETE FROM ${quote(data.table)} WHERE ${pred} LIMIT 1`,old); return true; }
 async function manifests() {
   const names=await tables();
   const hidden = new Set(['EmailQuotaUsage_A_I','EmailQuotaUsage_J_R',...dashboardNames]);

@@ -775,6 +775,7 @@ const markAttendance = async (req, res) => {
         const isTimeValid = (currentTimeMins >= (9 * 60 + 30) && currentTimeMins <= (19 * 60));
 
         let isScheduledToday = false;
+        let scheduledSession = null;
         const schedData = mysqlAttendance
             ? await mysqlLearningSourceService.getArchivedTabRows('shared_learning', 'Talentino_Schedule')
             : await DatabaseService.getSheetData("Talentino_Schedule!A:Z");
@@ -784,7 +785,9 @@ const markAttendance = async (req, res) => {
             const mode = readArraySheetField(schedData[i], scheduleHeaders, ['attendance mode', 'session mode', 'delivery mode', 'mode'], -1).toLowerCase();
             const sessionDate = readArraySheetField(schedData[i], scheduleHeaders, ['date of talentino', 'date', 'session date'], 0);
             if (!/online/.test(mode) && branchMatches(branch, student.branch) && isSameDay(sessionDate, now)) {
-                isScheduledToday = true; break;
+                isScheduledToday = true;
+                scheduledSession = schedData[i];
+                break;
             }
         }
 
@@ -807,10 +810,21 @@ const markAttendance = async (req, res) => {
         let alreadyMarked = false;
         const attData = mysqlAttendance
             ? await mysqlStudentAttendanceService.getAttendanceRows()
-            : await DatabaseService.getSheetData("Talentino_Attendance!A:J");
+            : await DatabaseService.getSheetData("Talentino_Attendance!A:N");
+        const attendanceHeaders = attData[0] || [];
         for (let i = 1; i < attData.length; i++) {
-            if (normalize(attData[i][1]) === email) {
-                if (attData[i][8] === dateOnly || attData[i][0].includes(dateOnly)) { alreadyMarked = true; break; }
+            const row = attData[i];
+            const recordedEmail = normalize(readArraySheetField(row, attendanceHeaders, ['student email', 'email', 'mail id'], 1));
+            const recordedStudentId = normalize(readArraySheetField(row, attendanceHeaders, ['student id', 'roll number', 'roll no', 'roll'], 3));
+            const recordedName = normalize(readArraySheetField(row, attendanceHeaders, ['student name', 'name'], 2));
+            const recordedDate = readArraySheetField(row, attendanceHeaders, ['date', 'attendance date'], 8);
+            const recordedTimestamp = readArraySheetField(row, attendanceHeaders, ['timestamp', 'date time', 'datetime'], 0);
+            const sameStudent = recordedEmail === email
+                || recordedStudentId === normalize(student.rollNo || email)
+                || (!recordedEmail && !recordedStudentId && recordedName && recordedName === normalize(student.name));
+            if (sameStudent && (isSameDay(recordedDate, now) || isSameDay(recordedTimestamp, now))) {
+                alreadyMarked = true;
+                break;
             }
         }
 
@@ -826,6 +840,21 @@ const markAttendance = async (req, res) => {
                 attendanceDate: dateKeyInIndia(now), attendanceDateRaw: dateOnly,
                 timestamp, requestId: req.portalAuditRequestId,
             });
+        } else if (usesSheetTables()) {
+            // The imported MySQL Talentino_Attendance table uses the current
+            // attendance schema (Attendance ID / Session ID / Student ID),
+            // not the retired ten-column Google Form layout. Writing the old
+            // positional row here returned success but put values under the
+            // wrong fields, so the TPO portal could not recognize the record.
+            const attendanceId = `TAL-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+            const sessionId = readArraySheetField(scheduledSession, schedData[0] || [], ['session id', 'event id', 'event reference'], -1);
+            const safeFeedback = String(feedback || '').trim().slice(0, 900);
+            const remarks = [`Student Portal GPS check-in`, `Rating: ${safeRating}/5`, safeFeedback].filter(Boolean).join(' · ');
+            await DatabaseService.appendRowRaw("Talentino_Attendance!A:N", [
+                attendanceId, sessionId, '', student.rollNo || email, student.name,
+                student.course || '', student.qualification || '', student.branch || '', dateOnly,
+                'Present', 'Student Portal GPS', 'Yes', 'Student Portal', remarks,
+            ]);
         } else {
             await DatabaseService.appendRowRaw("Talentino_Attendance!A:J", [timestamp, email, student.name, student.branch, student.course, `${latitude},${longitude}`, `${safeRating} / 5 Stars`, String(feedback || '').slice(0, 1000) || "None", dateOnly, "None"]);
         }

@@ -96,6 +96,16 @@ test('student sign-in fails closed when an email resolves to multiple profiles',
     );
 });
 
+test('student sign-in returns the same credentials error for an unknown email', async () => {
+    const connection = {
+        async execute() { return [[]]; },
+    };
+    await assert.rejects(
+        loginStudent({ email: 'missing@example.invalid', password: 'guess', connection }),
+        error => error instanceof StudentAuthError && error.status === 401 && error.code === 'INVALID_CREDENTIALS',
+    );
+});
+
 test('password reset does not create a token for an ambiguous student identity', async () => {
     let statements = 0;
     const connection = {

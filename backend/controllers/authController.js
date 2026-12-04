@@ -7,9 +7,12 @@ const fs = require('fs');
 const path = require('path');
 const AuthSessionService = require('../services/authSessionService');
 const { createEmailTransport, getEmailFrom } = require('../services/emailTransport');
+const { verifySheetPassword } = require('../services/sheetPasswordService');
 const { formatDateTimeIndia, formatDateInputIndia, parsePortalDateTime } = require('../utils/portalDateTime');
 const MysqlStudentAuth = require('../services/mysqlStudentAuthService');
-const { isMysqlFeatureEnabled } = require('../services/mysqlFeatureFlags');
+const { isMysqlFeatureEnabled, usesSheetTables } = require('../services/mysqlFeatureFlags');
+const mysqlPool = require('../config/mysqlPool');
+const { MysqlSheetArchiveService } = require('../services/mysqlSheetArchiveService');
 
 const usesMysqlStudentAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED');
 
@@ -140,7 +143,7 @@ const requestPasswordReset = async (req, res) => {
             const createdAt = new Date();
             const expiresAt = new Date(createdAt.getTime() + RESET_TOKEN_TTL_MS);
             const student = await MysqlStudentAuth.createPasswordReset({ email, tokenHash, expiresAt });
-            if (!student) return res.status(404).json({ success: false, code: 'ACCOUNT_NOT_FOUND', message: 'Student account not found. Check the email address registered with IPCS Global.' });
+            if (!student) return res.status(200).json({ success: true, message: 'If an account exists for that email, a reset link will be sent. The link expires in 5 minutes.' });
             const baseUrl = String(process.env.RESET_PASSWORD_BASE_URL || 'https://ipcstalenzo.com')
                 .split(',')[0].trim().replace(/\/+$/, '');
             const resetLink = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
@@ -161,7 +164,7 @@ const requestPasswordReset = async (req, res) => {
 
         const studentRows = await DatabaseService.getSheetData('Data!B:D', 0);
         const student = findStudentByEmail(studentRows, email);
-        if (!student) return res.status(404).json({ success: false, code: 'ACCOUNT_NOT_FOUND', message: 'Student account not found. Check the email address registered with IPCS Global.' });
+        if (!student) return res.status(200).json({ success: true, message: 'If an account exists for that email, a reset link will be sent. The link expires in 5 minutes.' });
         const hasSmtpSettings = Boolean(String(process.env.EMAIL_USER || '').trim() && String(process.env.EMAIL_PASS || '').trim());
         if (!hasSmtpSettings) {
             return res.status(503).json({ success: false, message: 'Hostinger email is not configured. Please contact your portal administrator.' });
@@ -305,29 +308,44 @@ const loginUser = async (req, res) => {
         // a matching credential is found.
         const rows = await DatabaseService.getSheetData('Data!A:E', 0);
         let userObj = null;
-        let emailExists = false;
 
-        for (let i = rows.length - 1; i > 0; i--) {
+        const matchingRows = [];
+        for (let i = 1; i < rows.length; i++) {
             const credentialRow = rows[i] || [];
-            if (String(credentialRow[3] || '').trim().toLowerCase() === email) {
-                emailExists = true;
-                let isMatch = false;
-                
-                // Check password (supports both plain text for old data and bcrypt for new data)
-                if (String(credentialRow[4] || '') === password) {
-                    isMatch = true;
-                } else { 
-                    try { isMatch = await bcrypt.compare(password, String(credentialRow[4] || '')); } catch(e) {}
-                }
+            if (String(credentialRow[3] || '').trim().toLowerCase() === email) matchingRows.push({ credentialRow, rowNumber: i + 1 });
+        }
 
-                if (isMatch) {
-                    const rowNumber = i + 1;
+        // Never pick an arbitrary profile when an email is duplicated in the
+        // imported student table. Staff can resolve the duplicate safely.
+        if (matchingRows.length === 1) {
+                const { credentialRow, rowNumber } = matchingRows[0];
+                const credential = await verifySheetPassword(password, credentialRow[4]);
+                if (credential.matches) {
                     const fullRows = await DatabaseService.getSheetData(`Data!A${rowNumber}:AG${rowNumber}`, 0);
                     const row = fullRows[0] || [];
                     // A sheet row may be sorted or edited between the two reads.
                     // Never issue a session using a different student's profile.
                     if (String(row[3] || '').trim().toLowerCase() !== email) {
                         return res.status(503).json({ success: false, code: 'STUDENT_RECORD_CHANGED', message: 'Your student record changed while signing in. Please retry.' });
+                    }
+                    if (String(row[4] || '') !== String(credentialRow[4] || '')) {
+                        return res.status(503).json({ success: false, code: 'STUDENT_CREDENTIAL_CHANGED', message: 'Your account credentials changed while signing in. Please retry.' });
+                    }
+                    if (credential.upgradeHash) {
+                        try {
+                            if (usesSheetTables()) {
+                                const upgraded = await MysqlSheetArchiveService.upgradeStudentPassword(email, credentialRow[4], credential.upgradeHash);
+                                if (!upgraded) throw new Error('The credential row was duplicated or changed before it could be upgraded.');
+                                DatabaseService.flushCache();
+                            } else {
+                                await DatabaseService.updateRanges([
+                                    { range: `Data!E${rowNumber}`, values: [[credential.upgradeHash]] },
+                                ]);
+                            }
+                        } catch (upgradeError) {
+                            console.error('[auth/login] Could not securely upgrade a legacy password:', upgradeError.message);
+                            return res.status(503).json({ success: false, code: 'PASSWORD_UPGRADE_UNAVAILABLE', message: 'We could not securely update your sign-in details right now. Please try again shortly.' });
+                        }
                     }
                     userObj = {
                         name: row[1] || "Student", phone: row[2] || "N/A", email: row[3], rollNo: row[5] || "N/A",
@@ -340,16 +358,14 @@ const loginUser = async (req, res) => {
                         studyStatus: row[24] || "Currently Studying", completedDate: row[25] || "N/A", age: row[26] || "N/A",
                         gender: row[27] || "N/A", certificate: row[28] || "N/A", vacancyOpen: row[29] || "", techExamAccess: row[32] || "No"
                     };
-                    break; 
                 }
-            }
         }
 
         if (!userObj) {
-            return res.status(emailExists ? 401 : 404).json({
+            return res.status(401).json({
                 success: false,
-                code: emailExists ? 'INVALID_CREDENTIALS' : 'ACCOUNT_NOT_FOUND',
-                message: emailExists ? 'The email or password is incorrect.' : 'No student account was found for this email. Contact IPCS support if you have already registered.',
+                code: 'INVALID_CREDENTIALS',
+                message: 'The email or password is incorrect.',
             });
         }
         
@@ -377,6 +393,9 @@ const registerUser = async (req, res) => {
         const cleanEmail = String(formData.email || '').trim().toLowerCase();
         if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || !formData.password) {
             return res.status(400).json({ success: false, message: 'Enter a valid email address and password.' });
+        }
+        if (Buffer.byteLength(String(formData.password), 'utf8') > 72) {
+            return res.status(400).json({ success: false, message: 'Choose a password that is no more than 72 bytes.' });
         }
         if (usesMysqlStudentAuth()) {
             if (!process.env.JWT_SECRET) return res.status(503).json({ success: false, message: 'Registration is temporarily unavailable. Please contact IPCS support.' });

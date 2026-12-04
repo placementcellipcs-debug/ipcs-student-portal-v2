@@ -5,8 +5,10 @@ const { getSessionVersion } = require('../services/authSessionService');
 
 async function withMysqlAuthQuery(query, run) {
     const previousFlag = process.env.MYSQL_STUDENT_AUTH_ENABLED;
+    const previousSheetArchiveFlag = process.env.MYSQL_SHEET_ARCHIVE_ENABLED;
     const previousQuery = mysqlPool.query;
     process.env.MYSQL_STUDENT_AUTH_ENABLED = 'true';
+    process.env.MYSQL_SHEET_ARCHIVE_ENABLED = 'false';
     mysqlPool.query = query;
     try {
         await run();
@@ -14,6 +16,8 @@ async function withMysqlAuthQuery(query, run) {
         mysqlPool.query = previousQuery;
         if (previousFlag === undefined) delete process.env.MYSQL_STUDENT_AUTH_ENABLED;
         else process.env.MYSQL_STUDENT_AUTH_ENABLED = previousFlag;
+        if (previousSheetArchiveFlag === undefined) delete process.env.MYSQL_SHEET_ARCHIVE_ENABLED;
+        else process.env.MYSQL_SHEET_ARCHIVE_ENABLED = previousSheetArchiveFlag;
     }
 }
 

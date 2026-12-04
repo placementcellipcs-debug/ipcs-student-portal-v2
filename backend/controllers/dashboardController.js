@@ -23,6 +23,8 @@ const { normalizeDriveId, getEventDriveIds, buildUniqueEventIdIndex } = require(
 const { branchMatches } = require('../utils/branchMatching');
 const { buildAttendanceIdentityIndex, matchAttendanceStudent, normalizeRoll } = require('../utils/attendanceIdentity');
 
+const MAX_PROFILE_DOCUMENT_BYTES = 8 * 1024 * 1024;
+
 // Helpers
 function isSameDay(dateStr, now) {
     const scheduledDate = parseDateKey(dateStr);
@@ -1079,11 +1081,31 @@ const uploadDocument = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Choose a valid profile document.' });
         }
         const mimeType = dataUrlMatch[1].toLowerCase();
-        if ((docType === 'Photo' && !mimeType.startsWith('image/')) || (docType !== 'Photo' && mimeType !== 'application/pdf')) {
+        if ((docType === 'Photo' && !['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) || (docType !== 'Photo' && mimeType !== 'application/pdf')) {
             return res.status(400).json({ success: false, message: docType === 'Photo' ? 'Choose a valid image file.' : 'Choose a PDF document.' });
         }
         const rollNo = student.rollNo;
-        const base64Clean = dataUrlMatch[2];
+        const base64Clean = dataUrlMatch[2].replace(/\s/g, '');
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64Clean) || base64Clean.length % 4 !== 0) {
+            return res.status(400).json({ success: false, message: 'This file could not be read. Choose it again and retry.' });
+        }
+        const documentBytes = Buffer.from(base64Clean, 'base64');
+        if (!documentBytes.length || documentBytes.length > MAX_PROFILE_DOCUMENT_BYTES) {
+            return res.status(413).json({ success: false, code: 'DOCUMENT_TOO_LARGE', message: 'Profile documents must be 8 MB or smaller.' });
+        }
+        const validImageSignature = mimeType === 'image/jpeg'
+            ? documentBytes[0] === 0xff && documentBytes[1] === 0xd8 && documentBytes[2] === 0xff
+            : mimeType === 'image/png'
+                ? documentBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+                : mimeType === 'image/webp'
+                    ? documentBytes.subarray(0, 4).toString('ascii') === 'RIFF' && documentBytes.subarray(8, 12).toString('ascii') === 'WEBP'
+                    : false;
+        if (docType === 'Photo' && !validImageSignature) {
+            return res.status(400).json({ success: false, message: 'The selected file is not a valid JPEG, PNG, or WebP image.' });
+        }
+        if (docType !== 'Photo' && documentBytes.subarray(0, 5).toString('ascii') !== '%PDF-') {
+            return res.status(400).json({ success: false, message: 'The selected file is not a valid PDF.' });
+        }
         const uploadMimeType = docType === 'Photo' ? mimeType : 'application/pdf';
         
         const response = await axios.post(process.env.APPS_SCRIPT_PHOTO_URL, { 

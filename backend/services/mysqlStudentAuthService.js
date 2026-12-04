@@ -120,7 +120,7 @@ async function loginStudent({ email, password, connection: suppliedConnection = 
             [normalizedEmail],
         );
         const row = rows[0];
-        if (!row) throw new StudentAuthError(404, 'ACCOUNT_NOT_FOUND', 'No student account was found for this email. Contact IPCS support if you have already registered.');
+        if (!row) throw new StudentAuthError(401, 'INVALID_CREDENTIALS', 'The email or password is incorrect.');
         if (rows.length > 1) throw new StudentAuthError(409, 'ACCOUNT_AMBIGUOUS', 'This student account needs staff review before sign-in. Contact IPCS support.');
         if (normalized(row.user_status) !== 'active' || normalized(row.student_status) !== 'active') {
             throw new StudentAuthError(403, 'STUDENT_ACCOUNT_INACTIVE', 'Your student account is not active. Contact IPCS support.');

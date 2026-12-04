@@ -138,7 +138,7 @@ export default function Login() {
       return;
     }
     setIsRequestingReset(true);
-    setResetStatus({ type: 'info', message: 'Checking the student register and preparing your secure email…' });
+      setResetStatus({ type: 'info', message: 'If your email is registered, we’ll send a secure reset link…' });
     try {
       const response = await api.post('/api/auth/forgot-password', { email: cleanEmail });
       setResetStatus({ type: 'success', message: response.data?.message || 'A reset link has been sent to your email. It expires in 5 minutes.' });

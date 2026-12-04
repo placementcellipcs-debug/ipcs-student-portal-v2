@@ -50,7 +50,7 @@ router.post('/study-materials/stream', authenticateToken, streamMaterialPdf);
 router.post('/aptitude/start', authenticateToken, getAptitudeTest);
 router.post('/aptitude/submit', authenticateToken, submitAptitudeTest);
 router.post('/aptitude/history', authenticateToken, getTestHistory);
-router.get('/aptitude/leaderboard', getLeaderboard); // NO auth needed for global leaderboard
+router.get('/aptitude/leaderboard', authenticateToken, getLeaderboard);
 
 // Talentino & Technical Exam Endpoints
 router.post('/exam/start', authenticateToken, getSpecificTest);

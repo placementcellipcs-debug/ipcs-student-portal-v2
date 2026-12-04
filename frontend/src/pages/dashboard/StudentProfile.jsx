@@ -13,6 +13,8 @@ const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
+const MAX_PROFILE_FILE_BYTES = 8 * 1024 * 1024;
+
 const cropProfilePhoto = async (source, crop) => {
   const image = new Image();
   await new Promise((resolve, reject) => {
@@ -82,6 +84,9 @@ export default function StudentProfile() {
     if (docType !== 'Photo' && file.type !== "application/pdf") { 
       setDocStatus({ type: 'error', msg: 'Only PDF allowed for documents' }); input.value = ''; return;
     }
+    if (file.size > MAX_PROFILE_FILE_BYTES) {
+      setDocStatus({ type: 'error', msg: 'Choose a file that is 8 MB or smaller.' }); input.value = ''; return;
+    }
     setDocStatus({ type: 'info', msg: `Processing and uploading ${docType}...` });
 
     try {
@@ -111,6 +116,11 @@ export default function StudentProfile() {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setPhotoStatus({ type: 'error', msg: 'Choose an image file for your profile photo.' });
+      input.value = '';
+      return;
+    }
+    if (file.size > MAX_PROFILE_FILE_BYTES) {
+      setPhotoStatus({ type: 'error', msg: 'Choose a photo that is 8 MB or smaller.' });
       input.value = '';
       return;
     }

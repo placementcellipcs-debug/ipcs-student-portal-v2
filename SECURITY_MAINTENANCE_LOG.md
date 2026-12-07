@@ -38,3 +38,10 @@ Scope: repository security review, automated checks, dependency audits, public s
 - Authentication throttles currently use process memory. If the API is scaled to multiple instances, move these counters to a shared store so all instances enforce the same limits.
 
 The active weekly Codex check runs every Monday at 9:00 a.m. Asia/Kolkata. It writes a dated report under `maintenance-reports/`, updates this log, and reports the result in the current Codex thread. It does not deploy, modify production data, submit student transactions, or change dependencies automatically.
+
+## Weekly check — 2026-12-07
+
+- Backend tests **49/49**, frontend tests **6/6**, frontend lint, and production web build passed.
+- Backend dependency audit: **0** findings. Frontend audit: **10 moderate `glob` findings** in the Electron build-tool dependency tree; `npm audit --force` proposes a potentially breaking `electron-builder` downgrade, so no dependency changes were made.
+- The current main branch (`765ff5d`) matches `origin/main`. Render's test branch (`feature/talenzo-apple-builds`, `a513004`) is two commits divergent and lacks main's login/register rate limits, protected aptitude leaderboard, and lower API body limits. Reconcile the branches and deploy the Render test backend to bring its fixes up to date.
+- No source, dependency, production data, or deployment changes were made during this check. Full findings are in `maintenance-reports/2026-12-07.md`.

@@ -50,7 +50,7 @@ class DatabaseService {
         return spreadsheetConfig.hasSpreadsheetId(sheetOrRange);
     }
 
-    static async getSheetData(range, targetSpreadsheetId, ttlSeconds = 600) {
+    static async getSheetData(range, targetSpreadsheetId, ttlSeconds = 120) {
         if (typeof targetSpreadsheetId === 'number') {
             ttlSeconds = targetSpreadsheetId;
             targetSpreadsheetId = undefined;

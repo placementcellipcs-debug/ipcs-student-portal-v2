@@ -9,7 +9,7 @@ import { formatPortalDate, formatPortalTime, isEventPast } from '../../utils/por
 import { normalizeDriveId } from '../../utils/driveId';
 
 const COVER_BANNER_URL = 'https://lh3.googleusercontent.com/d/1eiP135HOsuG3MEaEplNblmcLewjnKXp6';
-const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const REFRESH_INTERVAL_MS = 60 * 1000;
 
 const readLocalValue = (key, fallback) => {
   try {

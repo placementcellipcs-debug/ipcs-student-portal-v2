@@ -388,8 +388,13 @@ const getDashboardData = async (req, res) => {
                 const sessionId = readArraySheetField(schedData[i], scheduleHeaders, ['session id', 'event id', 'event reference'], -1);
                 const inactiveSession = /cancel|delete|reject|inactive|closed/.test(sessionStatus);
                 const sessionTitle = readArraySheetField(schedData[i], scheduleHeaders, ['session title', 'title', 'topic'], -1) || 'Talentino Session';
-                const sessionLocation = readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'meeting link', 'venue'], -1);
-                const sessionDescription = readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1);
+                const rawSessionLocation = readArraySheetField(schedData[i], scheduleHeaders, ['session location', 'location', 'venue'], -1);
+                const rawSessionDescription = readArraySheetField(schedData[i], scheduleHeaders, ['session description', 'description', 'notes'], -1);
+                const markedMeetingLink = rawSessionDescription.match(/\[\[TALENTINO_MEETING_LINK\]\]\s*(https?:\/\/[^\s<>"']+)/i)?.[1]?.replace(/[),.;]+$/, '') || '';
+                const explicitMeetingLink = readArraySheetField(schedData[i], scheduleHeaders, ['meeting link', 'session link', 'join link'], -1);
+                const sessionMeetingLink = explicitMeetingLink || markedMeetingLink || (/^https?:\/\//i.test(rawSessionLocation) ? rawSessionLocation : '');
+                const sessionLocation = sessionMeetingLink || rawSessionLocation;
+                const sessionDescription = rawSessionDescription.replace(/\s*\[\[TALENTINO_MEETING_LINK\]\]\s*https?:\/\/[^\s<>"']+\s*/i, '\n').trim();
                 if (!inactiveSession && parseDateKey(sessionDate)) {
                     calendarTalentinoSessions.push({
                         sessionId: sessionId || `TAL-${i}`,
@@ -399,6 +404,7 @@ const getDashboardData = async (req, res) => {
                         mode: /online/.test(attendanceMode) ? 'Online' : 'Offline',
                         branch: scheduleBranch,
                         location: sessionLocation,
+                        meetingLink: sessionMeetingLink,
                         description: sessionDescription,
                     });
                 }
@@ -422,6 +428,7 @@ const getDashboardData = async (req, res) => {
                         date: sessionDate,
                         time: sessionTime,
                         location: sessionLocation,
+                        meetingLink: sessionMeetingLink,
                         description: sessionDescription,
                         branch: scheduleBranch,
                         status: onlineRequestsBySession.get(sessionId)?.status || '',

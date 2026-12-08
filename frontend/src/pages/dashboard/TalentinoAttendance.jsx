@@ -169,8 +169,8 @@ export default function TalentinoAttendance() {
               <strong style={{ color: '#fff', display: 'block', fontSize: '1rem' }}>{session.title}</strong>
               <span style={{ display: 'block', marginTop: '7px', color: '#94a3b8', fontSize: '.84rem' }}>{formatPortalDate(session.date)}{session.time ? ` · ${formatPortalTime(session.time)}` : ''}</span>
               {session.description && <p style={{ margin: '9px 0 0', color: '#cbd5e1', fontSize: '.82rem', lineHeight: 1.5 }}>{session.description}</p>}
-              {session.location && <div style={{ marginTop: '8px', fontSize: '.82rem' }}>{/^https:\/\//i.test(session.location)
-                ? <a href={session.location} target="_blank" rel="noreferrer" style={{ color: '#7dd3fc', fontWeight: 700 }}>Open online meeting</a>
+              {(session.meetingLink || session.location) && <div style={{ marginTop: '8px', fontSize: '.82rem' }}>{/^https?:\/\//i.test(session.meetingLink || session.location)
+                ? <a href={session.meetingLink || session.location} target="_blank" rel="noreferrer" style={{ color: '#7dd3fc', fontWeight: 700 }}>Open online meeting</a>
                 : <span style={{ color: '#94a3b8' }}>{session.location}</span>}</div>}
               <span style={{ display: 'inline-flex', marginTop: '12px', padding: '5px 9px', borderRadius: '99px', color: badgeColor, background: `${badgeColor}20`, fontSize: '.72rem', fontWeight: 800, textTransform: 'uppercase' }}>{status === 'pending' ? 'Pending TPO review' : session.status || 'Ready to check in'}</span>
               {!isReviewed && <button type="button" className="btn-action" disabled={Boolean(session.status) || Boolean(onlineSubmitting)} onClick={() => submitOnlineAttendance(session.sessionId)} style={{ display: 'block', width: '100%', marginTop: '13px', padding: '10px', background: '#0f9f95', color: '#fff', border: 0, borderRadius: '9px', fontWeight: 800, cursor: session.status ? 'default' : 'pointer', opacity: session.status ? .65 : 1 }}>

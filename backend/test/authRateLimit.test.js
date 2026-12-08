@@ -33,3 +33,28 @@ test('auth limiter blocks repeated attempts against one normalized email across 
     assert.equal(blocked.statusCode, 429);
     assert.equal(blocked.body.code, 'AUTH_RATE_LIMITED');
 });
+
+test('forgot-password cooldown blocks the same normalized student email for five minutes across IPs', () => {
+    let currentTime = 1_800_000_000_000;
+    const middleware = createAuthRateLimit({
+        name: 'test-forgot-cooldown',
+        windowMs: 30 * 60 * 1000,
+        ipLimit: 20,
+        emailLimit: 1,
+        emailWindowMs: 5 * 60 * 1000,
+        emailLimitMessage: 'Please wait 5 minutes before trying again.',
+        now: () => currentTime,
+    });
+
+    assert.equal(send(middleware, '192.0.2.20', 'Student@example.invalid').nextCalled, true);
+    currentTime += 4 * 60 * 1000 + 59_000;
+    const blocked = send(middleware, '192.0.2.21', ' student@EXAMPLE.invalid ');
+    assert.equal(blocked.statusCode, 429);
+    assert.equal(blocked.body.message, 'Please wait 5 minutes before trying again.');
+    assert.equal(blocked.body.retryAfterSeconds, 1);
+    assert.equal(blocked.headers['Retry-After'], '1');
+
+    assert.equal(send(middleware, '192.0.2.22', 'another@example.invalid').nextCalled, true);
+    currentTime += 1_000;
+    assert.equal(send(middleware, '192.0.2.21', 'student@example.invalid').nextCalled, true);
+});

@@ -45,3 +45,9 @@ The active weekly Codex check runs every Monday at 9:00 a.m. Asia/Kolkata. It wr
 - Backend dependency audit: **0** findings. Frontend audit: **10 moderate `glob` findings** in the Electron build-tool dependency tree; `npm audit --force` proposes a potentially breaking `electron-builder` downgrade, so no dependency changes were made.
 - The current main branch (`765ff5d`) matches `origin/main`. Render's test branch (`feature/talenzo-apple-builds`, `a513004`) is two commits divergent and lacks main's login/register rate limits, protected aptitude leaderboard, and lower API body limits. Reconcile the branches and deploy the Render test backend to bring its fixes up to date.
 - No source, dependency, production data, or deployment changes were made during this check. Full findings are in `maintenance-reports/2026-12-07.md`.
+
+## Password-reset cooldown — 2026-12-08
+
+- Forgot-password requests are now limited to one per normalized student email every five minutes, across IP addresses. The API returns HTTP 429 with `Retry-After` and a clear wait message during the cooldown; the existing per-IP limit remains in place.
+- The cooldown is enforced by the existing process-local limiter, so it applies across devices while requests reach the same running backend process. If the API is scaled to multiple instances, use a shared rate-limit store.
+- Backend tests: **50 passed, 0 failed**, including a five-minute boundary check. No reset emails or live student requests were submitted.

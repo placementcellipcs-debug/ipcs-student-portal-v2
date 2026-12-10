@@ -14,7 +14,10 @@ const { isMysqlFeatureEnabled, usesSheetTables } = require('../services/mysqlFea
 const mysqlPool = require('../config/mysqlPool');
 const { MysqlSheetArchiveService } = require('../services/mysqlSheetArchiveService');
 
-const usesMysqlStudentAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED');
+// Student credentials and password resets now use the canonical MySQL account
+// tables whenever this deployment has MySQL enabled. The explicit flag remains
+// supported for staged environments where MySQL is the only auth feature on.
+const usesMysqlStudentAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED') || mysqlPool.isEnabled();
 
 const RESET_TOKEN_TTL_MS = 5 * 60 * 1000;
 const RESET_SHEET = 'Password_Reset_Tokens';

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const mysqlPool = require('../config/mysqlPool');
+const MysqlPlacementRuleAcceptance = require('./mysqlPlacementRuleAcceptanceService');
 
 class StudentAuthError extends Error {
     constructor(status, code, message) {
@@ -179,7 +180,7 @@ async function changeStudentPassword({ email, currentPassword, newPassword, requ
     } finally { if (ownsConnection) connection.release(); }
 }
 
-async function registerStudent({ input, email, photoUrl = '', connection: suppliedConnection = null }) {
+async function registerStudent({ input, email, photoUrl = '', placementRuleAcceptance, connection: suppliedConnection = null }) {
     const normalizedEmail = normalized(email);
     const name = text(input.name);
     const roll = text(input.rollNo);
@@ -189,6 +190,9 @@ async function registerStudent({ input, email, photoUrl = '', connection: suppli
     }
     if (Buffer.byteLength(password, 'utf8') < 8 || Buffer.byteLength(password, 'utf8') > 72) {
         throw new StudentAuthError(400, 'INVALID_PASSWORD', 'Choose a password between 8 and 72 bytes.');
+    }
+    if (!placementRuleAcceptance?.signatureImage || !placementRuleAcceptance?.signedPdf) {
+        throw new StudentAuthError(400, 'PLACEMENT_RULE_SIGNATURE_REQUIRED', 'Upload your signature to accept the IPCS Placement Rule Set.');
     }
 
     const ownsConnection = !suppliedConnection;
@@ -223,6 +227,16 @@ async function registerStudent({ input, email, photoUrl = '', connection: suppli
             [profileId, userId, roll, rollKey, courseRows[0]?.id || null, branchRows[0]?.id || null,
                 normalizedEmail, text(input.phone) || null, text(photoUrl) || null, metadata],
         );
+        await MysqlPlacementRuleAcceptance.insert({
+            connection,
+            studentId: profileId,
+            email: normalizedEmail,
+            name,
+            rollNumber: roll,
+            branch: text(input.branch),
+            place: text(placementRuleAcceptance.place) || text(input.homeTown) || text(input.branch),
+            ...placementRuleAcceptance,
+        });
         if (ownsConnection) await connection.commit();
         return {
             user: {

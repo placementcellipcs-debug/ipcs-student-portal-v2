@@ -51,3 +51,12 @@ The active weekly Codex check runs every Monday at 9:00 a.m. Asia/Kolkata. It wr
 - Forgot-password requests are now limited to one per normalized student email every five minutes, across IP addresses. The API returns HTTP 429 with `Retry-After` and a clear wait message during the cooldown; the existing per-IP limit remains in place.
 - The cooldown is enforced by the existing process-local limiter, so it applies across devices while requests reach the same running backend process. If the API is scaled to multiple instances, use a shared rate-limit store.
 - Backend tests: **50 passed, 0 failed**, including a five-minute boundary check. No reset emails or live student requests were submitted.
+
+## Student placement-rule signup — 2026-12-10
+
+- Replaced the shortened signup terms with the complete official IPCS rule-set PDF. The bundled PDF is byte-for-byte identical to the supplied source document.
+- Signup now requires a raster signature image selected from the device or captured with its camera. It is cropped/re-encoded, validated server-side, linked to the new student, and included in a static, non-fillable signed PDF with the account date, student name, roll number, home place, and branch.
+- After the account is saved, the portal sends a branded welcome email to the student with the signed PDF attached and the matching branch manager (`User`) and assigned TPO (`Contact`) copied. Email delivery failure is reported without undoing a successfully saved account.
+- Added MySQL migration `023_student_placement_rule_acceptance`; it is in source but **has not been applied to Hostinger**. Deploying the MySQL signup path requires applying it first. No live account or email was used in verification.
+- Backend tests: **54 passed, 0 failed**. Frontend tests: **6 passed, 0 failed**. Frontend lint and production build passed. Generated frontend assets include the official PDF and its in-page preview.
+- This was a targeted signup-feature verification, not a new full-portal security audit. The recurring weekly Codex maintenance check remains scheduled for Mondays at 9:00 a.m. Asia/Kolkata.

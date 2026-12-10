@@ -70,6 +70,8 @@ Import details and safe-linking rules:
 
 ## Current portal connection status
 
+The student signup rule-acceptance change adds migration `023_student_placement_rule_acceptance`. It has been added to the repository but has not been applied to Hostinger in this work session. Run `npm run db:migrate` from `backend` using the production database environment before deploying/enabling this signup path. Signup stores the exact rule-set version and a static signed PDF with the student's account. Do not enable the feature against MySQL until the migration is confirmed in `schema_migrations`.
+
 Hostinger has the database schema and imported data. Schema migrations 001–021 are recorded as applied; migration 021 adds `mysql_sheet_record_history` for runtime edits. Archive row totals equal the manifest totals for every source group. The latest branch attendance import completed with 12 tabs and 5,392 rows.
 
 **Production is not switched to MySQL yet.** Both local `.env` files now enable `MYSQL_SHEET_ARCHIVE_ENABLED=true` and `MYSQL_SHEETS_WRITE_DISABLED=true`. Student range calls and TPO row-object/direct Sheets API calls therefore use the imported MySQL archive locally, and any missed Google Sheets write path fails closed. The checked-in examples keep the feature off by default. Render/Vercel settings were not changed; production reads and writes may still use Google Sheets until the code and flags are deployed there.

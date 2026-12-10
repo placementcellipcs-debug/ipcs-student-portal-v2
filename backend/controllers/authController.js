@@ -13,6 +13,9 @@ const MysqlStudentAuth = require('../services/mysqlStudentAuthService');
 const { isMysqlFeatureEnabled, usesSheetTables } = require('../services/mysqlFeatureFlags');
 const mysqlPool = require('../config/mysqlPool');
 const { MysqlSheetArchiveService } = require('../services/mysqlSheetArchiveService');
+const PlacementRuleService = require('../services/placementRuleService');
+const MysqlPlacementRuleAcceptance = require('../services/mysqlPlacementRuleAcceptanceService');
+const { sendStudentWelcomeEmail } = require('../services/studentWelcomeEmailService');
 
 const usesMysqlStudentAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED');
 
@@ -94,6 +97,36 @@ const uploadRegistrationPhoto = async (formData) => {
         return '';
     }
 };
+
+const uploadRegistrationAsset = async ({ base64, filename, folderName, mimeType }) => {
+    if (!base64 || !process.env.APPS_SCRIPT_PHOTO_URL) return '';
+    try {
+        const content = Buffer.isBuffer(base64) ? base64.toString('base64') : String(base64).replace(/^data:[^;]+;base64,/i, '');
+        const response = await axios.post(process.env.APPS_SCRIPT_PHOTO_URL, {
+            action: 'uploadOnly',
+            base64: content,
+            filename,
+            folderName,
+            mimeType,
+            folderId: process.env.DRIVE_FOLDER_ID,
+            parentFolderId: process.env.DRIVE_FOLDER_ID,
+        }, { timeout: 30000 });
+        return response.data?.success ? String(response.data.url || '') : '';
+    } catch (error) {
+        console.error(`[auth/register] Could not upload ${folderName}:`, error.message);
+        return '';
+    }
+};
+
+const ensurePlacementAcceptanceSheet = async () => {
+    const headers = [
+        'Accepted At', 'Student Email', 'Student Name', 'Roll Number', 'Branch', 'Place',
+        'Rule Set SHA-256', 'Signature Image URL', 'Signed Rule Set PDF URL', 'Signature SHA-256', 'Signed PDF SHA-256',
+    ];
+    await DatabaseService.ensureWorksheetWithHeaders('Placement_Rule_Acceptances', headers);
+};
+
+const safeFilePart = value => String(value || '').normalize('NFKD').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'Student';
 
 const sendResetEmailThroughNodemailer = async ({ recipient, emailContent }) => {
     const transporter = createEmailTransport();
@@ -397,16 +430,58 @@ const registerUser = async (req, res) => {
         if (Buffer.byteLength(String(formData.password), 'utf8') > 72) {
             return res.status(400).json({ success: false, message: 'Choose a password that is no more than 72 bytes.' });
         }
+        const signature = PlacementRuleService.decodeSignatureImage(formData.placementRuleSignatureBase64);
+        const submittedRollNo = String(formData.rollNo || '').trim();
+        const finalRollNo = /^IPCS\s*-/i.test(submittedRollNo) ? submittedRollNo : `IPCS - ${submittedRollNo}`;
+        const acceptedAt = new Date();
+        const createdAt = getIndiaRegistrationTimestamp(acceptedAt);
+        const place = String(formData.homeTown || '').trim() || String(formData.branch || '').trim();
+        const { pdf: signedPdf, rulesHash, signedPdfHash } = PlacementRuleService.createSignedPlacementRulePdf({
+            studentName: formData.name || 'Student',
+            rollNumber: finalRollNo,
+            branch: formData.branch || '',
+            place,
+            createdAt,
+            signatureImage: signature.image,
+            signatureDimensions: signature.dimensions,
+        });
+        const signedDocumentPdf = {
+            filename: `IPCS_Placement_Rules_Signed_${safeFilePart(finalRollNo)}.pdf`,
+            content: signedPdf,
+        };
+        const acceptanceRecord = {
+            place,
+            acceptedAt,
+            rulesHash,
+            signedPdfHash,
+            signatureHash: signature.sha256,
+            signatureImage: signature.image,
+            signedPdf,
+        };
+
         if (usesMysqlStudentAuth()) {
             if (!process.env.JWT_SECRET) return res.status(503).json({ success: false, message: 'Registration is temporarily unavailable. Please contact IPCS support.' });
             const photoUrl = await uploadRegistrationPhoto(formData);
-            const result = await MysqlStudentAuth.registerStudent({ input: formData, email: cleanEmail, photoUrl });
+            const result = await MysqlStudentAuth.registerStudent({ input: formData, email: cleanEmail, photoUrl, placementRuleAcceptance: acceptanceRecord });
             const token = jwt.sign(
                 { email: result.user.email, rollNo: result.user.rollNo, branch: result.user.branch, sv: result.sessionVersion },
                 process.env.JWT_SECRET,
                 { expiresIn: '7d' },
             );
-            return res.status(201).json({ success: true, message: 'Account created and saved!', token, userObj: result.user });
+            const mail = await sendStudentWelcomeEmail({
+                student: { ...result.user, place, email: result.user.email },
+                createdAt,
+                signedDocumentPdf,
+            });
+            return res.status(201).json({
+                success: true,
+                emailSent: mail.sent,
+                message: mail.sent
+                    ? 'Account created. Your IPCS and Talenzo welcome email and signed rule set are on the way.'
+                    : 'Account created, but the welcome email could not be sent. Please contact your branch placement team.',
+                token,
+                userObj: result.user,
+            });
         }
         const studentDataSourceAvailable = DatabaseService.hasSpreadsheetId('Data!A:AG');
         const jwtSecretConfigured = Boolean(process.env.JWT_SECRET);
@@ -424,6 +499,26 @@ const registerUser = async (req, res) => {
             const existingEmail = String(emailRows[i]?.[0] || '').trim().toLowerCase();
             if (existingEmail === cleanEmail) {
                 return res.status(400).json({ success: false, message: "An account with this email already exists." });
+            }
+        }
+
+        let signatureUrl = '';
+        let signedPdfUrl = '';
+        if (mysqlPool.isEnabled()) {
+            // Verify that the acceptance store is ready before appending a student row.
+            await MysqlPlacementRuleAcceptance.assertReady();
+        } else {
+            if (!process.env.APPS_SCRIPT_PHOTO_URL) {
+                return res.status(503).json({ success: false, code: 'SIGNATURE_STORAGE_UNAVAILABLE', message: 'Signature storage is not configured. Please contact IPCS support before creating an account.' });
+            }
+            await ensurePlacementAcceptanceSheet();
+            const filenameBase = `${safeFilePart(formData.name)}_${safeFilePart(finalRollNo)}`;
+            [signatureUrl, signedPdfUrl] = await Promise.all([
+                uploadRegistrationAsset({ base64: signature.image, filename: `${filenameBase}_placement_signature.jpg`, folderName: 'Student Placement Rule Signatures', mimeType: 'image/jpeg' }),
+                uploadRegistrationAsset({ base64: signedPdf, filename: signedDocumentPdf.filename, folderName: 'Student Placement Rule Agreements', mimeType: 'application/pdf' }),
+            ]);
+            if (!signatureUrl || !signedPdfUrl) {
+                return res.status(503).json({ success: false, code: 'SIGNATURE_STORAGE_FAILED', message: 'We could not save the signed placement rule set. Please try again shortly.' });
             }
         }
 
@@ -452,7 +547,7 @@ const registerUser = async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(formData.password, salt);
 
-        const token = jwt.sign({ email: cleanEmail, rollNo: formData.rollNo || "N/A", branch: formData.branch || "Bangalore", sv: '0' }, process.env.JWT_SECRET, { expiresIn: '7d' });
+        const token = jwt.sign({ email: cleanEmail, rollNo: finalRollNo || "N/A", branch: formData.branch || "Bangalore", sv: '0' }, process.env.JWT_SECRET, { expiresIn: '7d' });
         const newRow = [
             getIndiaRegistrationTimestamp(), String(formData.name || "N/A"), String(formData.phone || "N/A"), cleanEmail,           
             String(hashedPassword), String(formData.rollNo || "N/A"), formatDateInputIndia(formData.joiningDate) || "N/A", String(formData.course || "N/A"),
@@ -475,9 +570,35 @@ const registerUser = async (req, res) => {
             throw new Error(`Registration row verification failed at ${updatedRange}.`);
         }
 
-        const userObj = { name: formData.name || "Student", email: cleanEmail, rollNo: formData.rollNo || "N/A", branch: formData.branch || "Bangalore", course: formData.course || "N/A", photo: photoUrl || "", vacancyOpen: "" };
+        if (mysqlPool.isEnabled()) {
+            await MysqlPlacementRuleAcceptance.insert({
+                email: cleanEmail,
+                name: formData.name || 'Student',
+                rollNumber: finalRollNo,
+                branch: formData.branch || '',
+                place,
+                ...acceptanceRecord,
+            });
+        } else {
+            await DatabaseService.appendRowRaw('Placement_Rule_Acceptances!A:K', [[
+                createdAt, cleanEmail, String(formData.name || 'Student'), finalRollNo,
+                String(formData.branch || ''), place, rulesHash, signatureUrl, signedPdfUrl,
+                signature.sha256, signedPdfHash,
+            ]]);
+        }
 
-        return res.status(201).json({ success: true, message: "Account created and saved!", token, userObj });
+        const userObj = { name: formData.name || "Student", email: cleanEmail, rollNo: finalRollNo || "N/A", branch: formData.branch || "Bangalore", course: formData.course || "N/A", photo: photoUrl || "", vacancyOpen: "" };
+
+        const mail = await sendStudentWelcomeEmail({ student: { ...userObj, place }, createdAt, signedDocumentPdf });
+        return res.status(201).json({
+            success: true,
+            emailSent: mail.sent,
+            message: mail.sent
+                ? 'Account created. Your IPCS and Talenzo welcome email and signed rule set are on the way.'
+                : 'Account created, but the welcome email could not be sent. Please contact your branch placement team.',
+            token,
+            userObj,
+        });
     } catch (error) { 
         if (error?.status) return res.status(error.status).json({ success: false, code: error.code || 'REGISTRATION_FAILED', message: error.message });
         console.error('[auth/register] Registration failed:', {

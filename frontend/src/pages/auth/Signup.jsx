@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Cropper from 'react-easy-crop';
 import api from '../../config/axios';
@@ -64,8 +64,18 @@ export default function Signup() {
   }, [lookupReloadKey]);
 
   const [showTncModal, setShowTncModal] = useState(false); 
-  const [tncScrolled, setTncScrolled] = useState(false); 
-  const [tncAccepted, setTncAccepted] = useState(false);
+  const [rulesViewed, setRulesViewed] = useState(false);
+  const [rulePdfLoaded, setRulePdfLoaded] = useState(false);
+  const [finalSignatureBase64, setFinalSignatureBase64] = useState('');
+  const [signatureName, setSignatureName] = useState('');
+  const [signatureError, setSignatureError] = useState('');
+  const [showSignatureCropModal, setShowSignatureCropModal] = useState(false);
+  const [signatureImageSrc, setSignatureImageSrc] = useState(null);
+  const [signatureCrop, setSignatureCrop] = useState({ x: 0, y: 0 });
+  const [signatureZoom, setSignatureZoom] = useState(1);
+  const [signatureCroppedAreaPixels, setSignatureCroppedAreaPixels] = useState(null);
+  const cameraSignatureInput = useRef(null);
+  const fileSignatureInput = useRef(null);
   
   const [showCropModal, setShowCropModal] = useState(false); 
   const [imageSrc, setImageSrc] = useState(null); 
@@ -128,9 +138,78 @@ export default function Signup() {
     };
   };
 
-  const handleTncScroll = (e) => { 
-      const bottom = e.target.scrollHeight - e.target.scrollTop <= e.target.clientHeight + 25; 
-      if (bottom) setTncScrolled(true); 
+  const onSignatureFileChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp']);
+    const allowedExtensions = /\.(jpe?g|png|webp|gif|bmp)$/i;
+    if ((!allowedTypes.has(file.type) && !(file.type === '' && allowedExtensions.test(file.name))) || file.size > 12 * 1024 * 1024) {
+      setSignatureError(file.size > 12 * 1024 * 1024 ? 'Choose an image smaller than 12 MB.' : 'Only JPEG, PNG, WebP, GIF, or BMP images can be used as a signature.');
+      setFinalSignatureBase64('');
+      setSignatureName('');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => setSignatureError('This image could not be opened. Choose a different image.');
+    reader.onload = () => {
+      if (typeof reader.result !== 'string' || !reader.result.startsWith('data:image/')) {
+        setSignatureError('This file is not a supported image. Choose another image.');
+        return;
+      }
+      setSignatureImageSrc(reader.result);
+      setSignatureCrop({ x: 0, y: 0 });
+      setSignatureZoom(1);
+      setSignatureCroppedAreaPixels(null);
+      setSignatureName(file.name);
+      setSignatureError('');
+      setFinalSignatureBase64('');
+      setShowSignatureCropModal(true);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const onSignatureCropComplete = (_area, croppedPixels) => setSignatureCroppedAreaPixels(croppedPixels);
+
+  const generateCroppedSignature = () => {
+    if (!signatureImageSrc || !signatureCroppedAreaPixels) {
+      setSignatureError('Position the crop around your signature before continuing.');
+      return;
+    }
+    const image = new Image();
+    image.onerror = () => setSignatureError('This signature image could not be prepared. Choose another image.');
+    image.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1400;
+      canvas.height = 350;
+      const context = canvas.getContext('2d');
+      if (!context) {
+        setSignatureError('Your browser could not prepare this signature image. Try another browser.');
+        return;
+      }
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(
+        image,
+        signatureCroppedAreaPixels.x,
+        signatureCroppedAreaPixels.y,
+        signatureCroppedAreaPixels.width,
+        signatureCroppedAreaPixels.height,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      );
+      const encoded = canvas.toDataURL('image/jpeg', 0.86);
+      if (encoded.length > 1_180_000) {
+        setSignatureError('This signature image is too large after processing. Choose a smaller image.');
+        return;
+      }
+      setFinalSignatureBase64(encoded);
+      setSignatureError('');
+      setShowSignatureCropModal(false);
+    };
+    image.src = signatureImageSrc;
   };
 
   const handleSignup = async (e) => {
@@ -150,17 +229,18 @@ export default function Signup() {
     if (cleanF1.length !== 10 || cleanF2.length !== 10) { setStatus({ type: 'error', message: 'Referral phone numbers must be exactly 10 digits.' }); return; }
     if (cleanF1 === cleanF2) { setStatus({ type: 'error', message: 'Friend 1 and Friend 2 referral phone numbers cannot be the same.' }); return; }
     if (formData.password !== formData.confirmPassword) { setStatus({ type: 'error', message: 'Passwords do not match!' }); return; }
-    if (!tncAccepted) { setStatus({ type: 'error', message: 'You must accept the Terms & Conditions.' }); return; }
+    if (!rulesViewed) { setStatus({ type: 'error', message: 'Open and review the official IPCS Placement Rule Set before signing.' }); return; }
 
     const resolvedQualification = formData.qualification === 'Other' ? formData.customQualification : formData.qualification;
     const resolvedStream = formData.stream === 'Other' ? formData.customStream : formData.stream;
 
     if (!resolvedQualification.trim()) { setStatus({ type: 'error', message: 'Please specify your qualification.' }); return; }
     if (!finalPhotoBase64) { setStatus({ type: 'error', message: 'Profile Photo is mandatory. Please upload a photo.' }); return; }
+    if (!finalSignatureBase64) { setStatus({ type: 'error', message: 'Upload your signature image to accept the IPCS Placement Rule Set.' }); return; }
 
     const finalRollNo = `IPCS - ${formData.rollNo.trim()}`;
 
-    setStatus({ type: 'info', message: 'Uploading photo & registering account...' });
+    setStatus({ type: 'info', message: 'Saving your signature and creating your account...' });
     
     const payload = { 
         ...formData, 
@@ -170,13 +250,14 @@ export default function Signup() {
         rollNo: finalRollNo, 
         qualification: resolvedQualification, 
         stream: resolvedStream, 
-        photoBase64: finalPhotoBase64 
+        photoBase64: finalPhotoBase64,
+        placementRuleSignatureBase64: finalSignatureBase64,
     };
 
     try {
       const response = await api.post('/api/auth/register', payload);
       if (response.data.success) { 
-          setStatus({ type: 'success', message: 'Account created! Redirecting to login...' }); 
+          setStatus({ type: 'success', message: `${response.data.message || 'Account created.'} Redirecting to login...` });
           setTimeout(() => navigate('/'), 2500); 
       }
     } catch (error) { 
@@ -376,13 +457,37 @@ export default function Signup() {
             </div>
           </div>
 
-          <div className="form-group" style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginTop: '20px' }}>
-            <input id="tncAccepted" type="checkbox" style={{ width: '22px', height: '22px', flexShrink: 0, marginTop: '3px', cursor: tncScrolled ? 'pointer' : 'not-allowed', opacity: tncScrolled ? 1 : 0.5 }} checked={tncAccepted} disabled={!tncScrolled} onChange={(e) => setTncAccepted(e.target.checked)} />
-            <label htmlFor="tncAccepted" style={{ margin: 0, fontSize: '0.85rem', textTransform: 'none', lineHeight: 1.4, opacity: tncScrolled ? 1 : 0.7 }}>
-              I have read and accepted the <button type="button" className="tnc-link" onClick={() => setShowTncModal(true)}>Terms & Conditions</button>
-              {!tncScrolled && <span style={{display: 'block', fontSize: '0.75rem', color: '#f59e0b', marginTop: '2px'}}>(Please open and read the terms to enable this checkbox)</span>}
-            </label>
-          </div>
+          <section className="form-group" aria-labelledby="placement-signature-title" style={{ marginTop: '20px', padding: '1.1rem', border: '1px solid var(--input-border)', borderRadius: '14px', background: 'var(--input-bg)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+              <div>
+                <h3 id="placement-signature-title" style={{ margin: '0 0 5px', color: 'var(--text-main)', fontSize: '1rem' }}>IPCS Placement Rule Set &amp; Signature *</h3>
+                <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.83rem', lineHeight: 1.5 }}>Review the complete official PDF, then add your signature image to record acceptance.</p>
+              </div>
+              <button type="button" className="btn-cancel" onClick={() => { setRulePdfLoaded(false); setShowTncModal(true); }} style={{ whiteSpace: 'nowrap' }}>
+                <i className="ph ph-file-pdf" aria-hidden="true"></i> {rulesViewed ? 'View official rules' : 'Read official rules'}
+              </button>
+            </div>
+            <p style={{ margin: '0.9rem 0', color: rulesViewed ? '#22c55e' : '#f59e0b', fontSize: '0.8rem', fontWeight: 700 }} role="status">
+              {rulesViewed ? 'Official rule set reviewed.' : 'Review the official rule set before signing.'}
+            </p>
+            <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+              <button type="button" className="btn-action" onClick={() => cameraSignatureInput.current?.click()} disabled={!rulesViewed} style={{ opacity: rulesViewed ? 1 : 0.55 }}>
+                <i className="ph ph-camera" aria-hidden="true"></i> Use camera
+              </button>
+              <button type="button" className="btn-cancel" onClick={() => fileSignatureInput.current?.click()} disabled={!rulesViewed} style={{ opacity: rulesViewed ? 1 : 0.55 }}>
+                <i className="ph ph-folder-open" aria-hidden="true"></i> Choose image from files
+              </button>
+              <input ref={cameraSignatureInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" capture="environment" className="sr-only" aria-label="Take a signature photo with the camera" onChange={onSignatureFileChange} />
+              <input ref={fileSignatureInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" className="sr-only" aria-label="Choose signature image from files" onChange={onSignatureFileChange} />
+            </div>
+            {signatureError && <div className="alert alert-error" role="alert" style={{ marginTop: '0.8rem' }}>{signatureError}</div>}
+            {finalSignatureBase64 && <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '1rem', padding: '0.8rem', border: '1px solid var(--input-border)', borderRadius: '10px', background: '#fff', flexWrap: 'wrap' }}>
+              <img src={finalSignatureBase64} alt="Preview of uploaded student signature" style={{ display: 'block', maxWidth: '240px', maxHeight: '90px', objectFit: 'contain', borderBottom: '1px solid #94a3b8' }} />
+              <div style={{ color: '#334155', fontSize: '0.82rem' }}><strong>Signature image ready</strong><br />{signatureName}</div>
+              <button type="button" className="btn-cancel" onClick={() => { setFinalSignatureBase64(''); setSignatureName(''); }} style={{ marginLeft: 'auto' }}>Remove</button>
+            </div>}
+            <p style={{ margin: '0.85rem 0 0', color: 'var(--text-muted)', fontSize: '0.78rem', lineHeight: 1.5 }}>By submitting your signature, you confirm that you have read and accept the rules. The portal saves it with your student record and includes it in a static signed PDF.</p>
+          </section>
 
           {status && <div className={`alert alert-${status.type}`} role={status.type === 'error' ? 'alert' : 'status'}>{status.message}</div>}
 
@@ -424,28 +529,63 @@ export default function Signup() {
         </ModalPortal>
       )}
 
+      {showSignatureCropModal && signatureImageSrc && (
+        <ModalPortal>
+        <div className="report-modal-overlay">
+          <div className="report-card" style={{ maxWidth: '560px' }}>
+            <div className="modal-header-border">
+              <h3 style={{ margin: 0, color: 'var(--text-main)' }}>Crop your signature</h3>
+              <button type="button" className="btn-cancel" aria-label="Cancel signature crop" onClick={() => setShowSignatureCropModal(false)}><i className="ph ph-x" aria-hidden="true"></i></button>
+            </div>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', lineHeight: 1.5 }}>Move and zoom until the signature fills the box. This keeps the signature readable in your signed placement PDF.</p>
+            <div style={{ position: 'relative', width: '100%', height: '210px', background: '#fff', border: '1px solid var(--input-border)', borderRadius: '12px', overflow: 'hidden' }}>
+              <Cropper
+                image={signatureImageSrc}
+                crop={signatureCrop}
+                zoom={signatureZoom}
+                aspect={4}
+                cropShape="rect"
+                showGrid
+                onCropChange={setSignatureCrop}
+                onZoomChange={setSignatureZoom}
+                onCropComplete={onSignatureCropComplete}
+              />
+            </div>
+            <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: '1rem' }} htmlFor="signatureZoom">Zoom</label>
+            <input id="signatureZoom" type="range" min="1" max="5" step="0.05" value={signatureZoom} onChange={(e) => setSignatureZoom(Number(e.target.value))} style={{ margin: '8px 0 18px', width: '100%' }} />
+            {signatureError && <div className="alert alert-error" role="alert">{signatureError}</div>}
+            <div style={{ display: 'flex', gap: '0.7rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button type="button" className="btn-cancel" onClick={() => setShowSignatureCropModal(false)}>Cancel</button>
+              <button type="button" className="btn-action" onClick={generateCroppedSignature}>Use this signature</button>
+            </div>
+          </div>
+        </div>
+        </ModalPortal>
+      )}
+
       {showTncModal && (
         <ModalPortal>
         <div className="report-modal-overlay">
-          <div className="report-card" style={{ maxWidth: '650px' }}>
+          <div className="report-card" style={{ maxWidth: '900px', width: 'min(94vw, 900px)' }}>
             <div className="modal-header-border">
-              <h3 style={{ margin: 0, color: 'var(--text-main)' }}>IPCS Placement Rule Set</h3>
-              <i className="ph ph-x" style={{ cursor: 'pointer', color: 'var(--text-muted)' }} onClick={() => setShowTncModal(false)}></i>
+              <h3 style={{ margin: 0, color: 'var(--text-main)' }}>Official IPCS Placement Rule Set</h3>
+              <button type="button" className="btn-cancel" aria-label="Close placement rules" onClick={() => setShowTncModal(false)}><i className="ph ph-x" aria-hidden="true"></i></button>
             </div>
-            <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginTop: 0, marginBottom: '1.5rem' }}>Below mentioned are the Rules to be followed by students for getting Placement Support from IPCS. Please scroll to the bottom to accept.</p>
-            <div className="tnc-content-box" onScroll={handleTncScroll}>
-              <h4>ELIGIBILITY CRITERIA FOR ATTENDING THE INTERVIEWS</h4><ul><li>Students who have completed at least 90% of the course.</li><li>Students who have paid the full fees.</li><li>Students who have passion for working & take their career seriously.</li><li>Candidates should be ready for any location.</li></ul>
-              <h4>DOS & DON’TS FOR THE CANDIDATES</h4><strong style={{ color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>During Job applications & Interview:</strong><ul><li>Check all criteria mentioned in the employment news, if everything suits to you then only APPLY.</li><li>Students should attend the interview on the date and time as allotted.</li><li>It is mandatory for Students to update the placement coordinator of their attendance.</li><li>Students not attending 3 interviews will be barred from Placement Support.</li><li>Students not applying for more than 15 days with a valid reason will be removed.</li></ul>
-              <strong style={{ color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>During Joining:</strong><ul><li>Students after being selected & given a date to join should adhere to that.</li><li>2 times after accepting the offer and not joining will be considered a Black Mark.</li><li>1 year commitment to the company getting recruited is mandatory.</li></ul>
-              <h4>DECLARATION</h4><p>I hereby declare that I have read & understood the terms & conditions of IPCS Placement Cell. I adhere to follow the rules & incase of any failure to do so; I understand that I won’t be eligible for Placement Support.</p>
+            <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', marginTop: 0 }}>This is the complete official PDF supplied by IPCS. Review it before adding your signature.</p>
+            <div style={{ width: '100%', maxHeight: 'min(68vh, 760px)', overflow: 'auto', border: '1px solid var(--input-border)', borderRadius: '10px', background: '#fff', textAlign: 'center' }}>
+              <img
+                src="/IPCS-Placement-Rule-Set-Preview.jpg"
+                alt="Complete official IPCS Placement Rule Set, including eligibility, interview and joining rules, promotional media consent, declaration, and signature fields."
+                onLoad={() => setRulePdfLoaded(true)}
+                style={{ display: 'block', width: '100%', height: 'auto', margin: '0 auto' }}
+              />
             </div>
-            {!tncScrolled ? (
-              <div style={{ textAlign: 'center', color: '#f59e0b', fontSize: '0.88rem', fontWeight: 700, marginTop: '15px' }}>↓ Please scroll to the end of the rules to Accept ↓</div>
-            ) : (
-              <div style={{ display: 'flex', marginTop: '20px' }}>
-                <button type="button" className="btn-action" style={{ width: '100%', background: '#22c55e' }} onClick={() => { setTncScrolled(true); setTncAccepted(true); setShowTncModal(false); }}>Accept & Enable Checkbox</button>
-              </div>
-            )}
+            <p style={{ margin: '0.7rem 0', textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+              <a href="/IPCS-Placement-Rule-Set.pdf" target="_blank" rel="noreferrer">Open or download the official PDF</a>.
+            </p>
+            <button type="button" className="btn-action" style={{ width: '100%' }} onClick={() => { setRulesViewed(true); setShowTncModal(false); }}>
+              {rulePdfLoaded ? 'Continue to signature' : 'I reviewed the official PDF — continue'}
+            </button>
           </div>
         </div>
         </ModalPortal>

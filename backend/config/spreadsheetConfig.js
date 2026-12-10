@@ -13,7 +13,6 @@ registerSheets('STUDENT_DATA_SPREADSHEET_ID', [
     'Data',
     'Student_Diary',
     'Leave_Applications',
-    'Placement_Rule_Acceptances',
 ]);
 
 registerSheets('PLACEMENT_SPREADSHEET_ID', [

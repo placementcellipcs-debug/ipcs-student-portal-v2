@@ -440,7 +440,9 @@ const getDashboardData = async (req, res) => {
         const attendanceHeaders = attData[0] || [];
         for (let i = 1; i < attData.length; i++) {
             const row = attData[i];
-            const recordEmail = normalize(readArraySheetField(row, attendanceHeaders, ['Student Email', 'Email', 'Mail ID'], 1));
+            const remarks = readArraySheetField(row, attendanceHeaders, ['Remarks', 'Notes'], 13);
+            const emailInRemarks = String(remarks || '').match(/student email:\s*([^\s·]+)/i)?.[1] || '';
+            const recordEmail = normalize(readArraySheetField(row, attendanceHeaders, ['Student Email', 'Email', 'Mail ID'], -1) || emailInRemarks);
             const recordRoll = normalizeRoll(readArraySheetField(row, attendanceHeaders, ['Student ID', 'Student Id', 'StudentID', 'Roll Number', 'Roll No', 'IPCS Roll Number'], -1));
             const recordName = readArraySheetField(row, attendanceHeaders, ['Student Name', 'Name'], 2);
             const recordBranch = readArraySheetField(row, attendanceHeaders, ['Branch', 'Sitting Branch'], 3);
@@ -823,14 +825,19 @@ const markAttendance = async (req, res) => {
         const attendanceHeaders = attData[0] || [];
         for (let i = 1; i < attData.length; i++) {
             const row = attData[i];
-            const recordedEmail = normalize(readArraySheetField(row, attendanceHeaders, ['student email', 'email', 'mail id'], 1));
-            const recordedStudentId = normalize(readArraySheetField(row, attendanceHeaders, ['student id', 'roll number', 'roll no', 'roll'], 3));
+            const remarks = readArraySheetField(row, attendanceHeaders, ['remarks', 'notes'], 13);
+            const emailInRemarks = String(remarks || '').match(/student email:\s*([^\s·]+)/i)?.[1] || '';
+            const recordedEmail = normalize(readArraySheetField(row, attendanceHeaders, ['student email', 'email', 'mail id'], -1) || emailInRemarks);
+            const recordedStudentId = normalizeRoll(readArraySheetField(row, attendanceHeaders, ['student id', 'roll number', 'roll no', 'roll'], 3));
             const recordedName = normalize(readArraySheetField(row, attendanceHeaders, ['student name', 'name'], 2));
+            const recordedBranch = normalize(readArraySheetField(row, attendanceHeaders, ['branch', 'sitting branch'], 7));
             const recordedDate = readArraySheetField(row, attendanceHeaders, ['date', 'attendance date'], 8);
             const recordedTimestamp = readArraySheetField(row, attendanceHeaders, ['timestamp', 'date time', 'datetime'], 0);
+            const studentRoll = normalizeRoll(student.rollNo || '');
             const sameStudent = recordedEmail === email
-                || recordedStudentId === normalize(student.rollNo || email)
-                || (!recordedEmail && !recordedStudentId && recordedName && recordedName === normalize(student.name));
+                || (studentRoll && recordedStudentId === studentRoll)
+                || (recordedName && recordedName === normalize(student.name)
+                    && recordedBranch && recordedBranch === normalize(student.branch));
             if (sameStudent && (isSameDay(recordedDate, now) || isSameDay(recordedTimestamp, now))) {
                 alreadyMarked = true;
                 break;
@@ -858,7 +865,7 @@ const markAttendance = async (req, res) => {
             const attendanceId = `TAL-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
             const sessionId = readArraySheetField(scheduledSession, schedData[0] || [], ['session id', 'event id', 'event reference'], -1);
             const safeFeedback = String(feedback || '').trim().slice(0, 900);
-            const remarks = [`Student Portal GPS check-in`, `Rating: ${safeRating}/5`, safeFeedback].filter(Boolean).join(' · ');
+            const remarks = [`Student Portal GPS check-in`, `Student email: ${email}`, `Rating: ${safeRating}/5`, safeFeedback].filter(Boolean).join(' · ');
             await DatabaseService.appendRowRaw("Talentino_Attendance!A:N", [
                 attendanceId, sessionId, '', student.rollNo || email, student.name,
                 student.course || '', student.qualification || '', student.branch || '', dateOnly,

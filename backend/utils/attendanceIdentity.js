@@ -1,6 +1,9 @@
 const text = value => String(value ?? '').normalize('NFKC').trim();
 const normalizeIdentity = value => text(value).toLocaleLowerCase('en-US').replace(/\s+/g, ' ');
-const normalizeRoll = value => normalizeIdentity(value).replace(/\s+/g, '');
+const normalizeRoll = value => {
+    const roll = normalizeIdentity(value).replace(/\s+/g, '');
+    return ['n/a', 'na', 'none', 'null', 'undefined', 'unknown', 'notavailable', '0'].includes(roll) ? '' : roll;
+};
 const identityKey = (name, branch) => `${normalizeIdentity(name)}\u0000${normalizeIdentity(branch)}`;
 
 function countsFor(rows, selector) {
@@ -49,7 +52,7 @@ function matchAttendanceStudent({ sourceStudentId, studentName, branchName }, in
     if (!candidates.length) return { student: null, method: '', reason: 'no_name_and_branch_match' };
 
     const [{ student, roll: candidateRoll, email }] = candidates;
-    if (!candidateRoll || index.rollCounts.get(candidateRoll) !== 1 || !email || index.emailCounts.get(email) !== 1) {
+    if (!email || index.emailCounts.get(email) !== 1) {
         return { student: null, method: '', reason: 'candidate_identity_not_unique' };
     }
     return { student, method: 'exact_unique_name_branch', reason: '' };

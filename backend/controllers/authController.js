@@ -14,10 +14,9 @@ const { isMysqlFeatureEnabled, usesSheetTables } = require('../services/mysqlFea
 const mysqlPool = require('../config/mysqlPool');
 const { MysqlSheetArchiveService } = require('../services/mysqlSheetArchiveService');
 
-// Student credentials and password resets now use the canonical MySQL account
-// tables whenever this deployment has MySQL enabled. The explicit flag remains
-// supported for staged environments where MySQL is the only auth feature on.
-const usesMysqlStudentAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED') || mysqlPool.isEnabled();
+// Use normalized auth only when the normalized account schema is active. In
+// archive mode the same MySQL database stores student credentials in Data.
+const usesMysqlStudentAuth = () => !usesSheetTables() && (isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED') || mysqlPool.isEnabled());
 
 const RESET_TOKEN_TTL_MS = 5 * 60 * 1000;
 const RESET_SHEET = 'Password_Reset_Tokens';
@@ -299,7 +298,7 @@ const loginUser = async (req, res) => {
             );
             return res.status(200).json({ success: true, message: 'Login successful!', token, user: result.user });
         }
-        const studentDataSourceAvailable = DatabaseService.hasSpreadsheetId('Data!A:AG');
+        const studentDataSourceAvailable = usesSheetTables() || DatabaseService.hasSpreadsheetId('Data!A:AG');
         const jwtSecretConfigured = Boolean(process.env.JWT_SECRET);
         if (!studentDataSourceAvailable || !jwtSecretConfigured) {
             console.error('[auth/login] Student login configuration is incomplete:', { studentDataSourceAvailable, jwtSecretConfigured });
@@ -411,7 +410,7 @@ const registerUser = async (req, res) => {
             );
             return res.status(201).json({ success: true, message: 'Account created and saved!', token, userObj: result.user });
         }
-        const studentDataSourceAvailable = DatabaseService.hasSpreadsheetId('Data!A:AG');
+        const studentDataSourceAvailable = usesSheetTables() || DatabaseService.hasSpreadsheetId('Data!A:AG');
         const jwtSecretConfigured = Boolean(process.env.JWT_SECRET);
         if (!studentDataSourceAvailable || !jwtSecretConfigured) {
             console.error('[auth/register] Student registration configuration is incomplete:', { studentDataSourceAvailable, jwtSecretConfigured });

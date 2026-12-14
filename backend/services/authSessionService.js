@@ -1,6 +1,6 @@
 const DatabaseService = require('./dbService');
 const mysqlPool = require('../config/mysqlPool');
-const { isMysqlFeatureEnabled } = require('./mysqlFeatureFlags');
+const { isMysqlFeatureEnabled, usesSheetTables } = require('./mysqlFeatureFlags');
 const { formatDateTimeIndia } = require('../utils/portalDateTime');
 
 const SESSION_SHEET = 'Auth_Sessions';
@@ -8,7 +8,9 @@ const SESSION_HEADERS = ['Email', 'Session Version', 'Updated At'];
 let setupPromise = null;
 
 const cleanEmail = (email) => String(email || '').trim().toLowerCase();
-const usesMysqlAuth = () => isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED');
+// Normalized auth uses users.session_version. In archive mode, credentials and
+// session versions both live in the imported Data and Auth_Sessions tables.
+const usesMysqlAuth = () => !usesSheetTables() && (isMysqlFeatureEnabled('MYSQL_STUDENT_AUTH_ENABLED') || mysqlPool.isEnabled());
 
 const ensureSessionSheet = async () => {
     if (!setupPromise) {

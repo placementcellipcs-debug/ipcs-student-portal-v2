@@ -512,9 +512,12 @@ const getCourses = async (req, res) => {
             }
         }
         return res.status(200).json({ success: true, groupedCourses });
-    } catch (error) { 
-        console.error("🔍 ERROR FETCHING COURSES:", error.message); // <--- ADD THIS
-        return res.status(500).json({ success: false, message: "Server error fetching courses." }); 
+    } catch (error) {
+        console.error("[auth/courses] Catalog lookup failed:", error.code || error.message);
+        const quotaLimited = /max_connections_per_hour|MYSQL_CONNECTION_QUOTA_COOLDOWN|exceeded the .*resource/i.test(`${error.code || ''} ${error.message || ''}`);
+        return res.status(503).json({ success: false, message: quotaLimited
+            ? 'Course options are temporarily unavailable because the shared database reached its hourly connection limit. Please try again shortly.'
+            : 'Course options could not be loaded. Please try again shortly.' });
     }
 };
 
@@ -540,9 +543,12 @@ const getBranches = async (req, res) => {
             }
         }
         return res.status(200).json({ success: true, groupedBranches });
-    } catch (error) { 
-        console.error("🔍 ERROR FETCHING BRANCHES:", error.message); // <--- ADD THIS
-        return res.status(500).json({ success: false, message: "Server error fetching branches." }); 
+    } catch (error) {
+        console.error("[auth/branches] Catalog lookup failed:", error.code || error.message);
+        const quotaLimited = /max_connections_per_hour|MYSQL_CONNECTION_QUOTA_COOLDOWN|exceeded the .*resource/i.test(`${error.code || ''} ${error.message || ''}`);
+        return res.status(503).json({ success: false, message: quotaLimited
+            ? 'Branch options are temporarily unavailable because the shared database reached its hourly connection limit. Please try again shortly.'
+            : 'Branch options could not be loaded. Please try again shortly.' });
     }
 };
 

@@ -31,12 +31,19 @@ const groupFor = tab => tabGroups.get(normalizeTab(tab));
 const dashboardRows = [4,12,29,32,35];
 const dashboardNames = dashboardRows.map(row => `Mail_Usage_Dashboard_Row${row}`);
 const referralHeaders = ['Period','Branch','Idempotency Key','Status','Registered Students','Referrals Listed','Recipient','Delivery Reference','Updated At','Error'];
+const referenceRangeCache = new Map();
+const REFERENCE_RANGE_TTL_MS = 10 * 60 * 1000;
+
+function isReferenceRange(range) {
+  const { tabName, startColumn, endColumn } = parseRange(range);
+  return (normalizeTab(tabName) === normalizeTab('Courses') && startColumn === 0 && endColumn === 1)
+    || (normalizeTab(tabName) === normalizeTab('Branches') && startColumn === 1 && endColumn === 2);
+}
 
 async function tables() {
-  const pool = mysqlPool.getPool();
   // Hostinger may grant access to the selected database without granting
   // information_schema visibility. SHOW TABLES stays within that database.
-  const [rows] = await pool.query('SHOW FULL TABLES');
+  const [rows] = await mysqlPool.query('SHOW FULL TABLES');
   return rows
     .filter(row => String(Object.values(row)[1] || 'BASE TABLE').toUpperCase() === 'BASE TABLE')
     .map(row => Object.values(row)[0]);
@@ -47,7 +54,7 @@ async function tableFor(tabName) {
   return found;
 }
 async function columnsFor(table) {
-  const [rows] = await mysqlPool.getPool().query(`SHOW COLUMNS FROM ${quote(table)}`);
+  const [rows] = await mysqlPool.query(`SHOW COLUMNS FROM ${quote(table)}`);
   return rows.map(row => row.Field);
 }
 const isHeaderless = cols => cols.length > 0 && cols[0] === '__headers_later__';
@@ -74,7 +81,7 @@ async function records(tabName, offset = 0, limit = 1000000) {
   const [rows] = await mysqlPool.query(`SELECT * FROM ${quote(table)} LIMIT ? OFFSET ?`, [Math.max(0, Math.min(Number(limit) || 0, 1000000)), Math.max(0, Number(offset) || 0)]);
   return { table, headers, headerless, rows: rows.map(row => columns.map(h => row[h] ?? '')) };
 }
-async function values(range) {
+async function readValues(range) {
   const p = parseRange(range);
   if (normalizeTab(p.tabName) === normalizeTab('EmailQuotaUsage')) {
     const left = await records('EmailQuotaUsage_A_I'), right = await records('EmailQuotaUsage_J_R');
@@ -95,18 +102,48 @@ async function values(range) {
     }
     return out;
   }
-  const headerless = isHeaderless(await columnsFor(await tableFor(p.tabName)));
+  // records() already loads table metadata. Read it once, then slice locally
+  // instead of repeating table and column metadata queries for the same list.
+  const data = await records(p.tabName, 0, 1000000);
+  const headerless = data.headerless;
   const dataOffset = headerless ? Math.max(0, p.startRow - 1) : Math.max(0, p.startRow - 2);
-  const data = await records(p.tabName, dataOffset, p.endRow ? Math.max(0, p.endRow - p.startRow + 1) : 1000000);
-  if (headerless) return data.rows.map(row => row.slice(p.startColumn, p.endColumn == null ? undefined : p.endColumn + 1));
+  const selectedRows = data.rows.slice(dataOffset, p.endRow ? dataOffset + Math.max(0, p.endRow - p.startRow + 1) : undefined);
+  if (headerless) return selectedRows.map(row => row.slice(p.startColumn, p.endColumn == null ? undefined : p.endColumn + 1));
   if (!data.headers.length) return [];
   const output = [];
-  const lastRow = p.startRow === 1 ? data.rows.length + 1 : p.startRow + data.rows.length - 1;
+  const lastRow = p.startRow === 1 ? selectedRows.length + 1 : p.startRow + selectedRows.length - 1;
   for (let rowNum = p.startRow; rowNum <= (p.endRow || lastRow); rowNum++) {
-    const cells = rowNum === 1 ? data.headers : (data.rows[rowNum - 2 - Math.max(0,p.startRow - 2)] || []);
+    const selectedIndex = rowNum - p.startRow - (p.startRow === 1 ? 1 : 0);
+    const cells = rowNum === 1 ? data.headers : (selectedRows[selectedIndex] || []);
     output.push(cells.slice(p.startColumn, p.endColumn == null ? undefined : p.endColumn + 1));
   }
   return output;
+}
+async function values(range) {
+  if (!isReferenceRange(range)) return readValues(range);
+  const key = String(range).replace(/\s+/g, '').toLowerCase();
+  const cached = referenceRangeCache.get(key);
+  if (cached?.promise) return cached.promise;
+  if (cached?.value && cached.expiresAt > Date.now()) return cached.value.map(row => [...row]);
+
+  const entry = cached || { value: null, expiresAt: 0, promise: null };
+  entry.promise = readValues(range).then(result => {
+    entry.value = result.map(row => [...row]);
+    entry.expiresAt = Date.now() + REFERENCE_RANGE_TTL_MS;
+    entry.promise = null;
+    referenceRangeCache.set(key, entry);
+    return result;
+  }).catch(error => {
+    entry.promise = null;
+    referenceRangeCache.set(key, entry);
+    if (entry.value?.length) {
+      console.warn(`[MYSQL ARCHIVE] Serving cached ${range} after a database read failed: ${error.code || error.message}`);
+      return entry.value.map(row => [...row]);
+    }
+    throw error;
+  });
+  referenceRangeCache.set(key, entry);
+  return entry.promise;
 }
 async function replaceDashboardSections(matrix) {
   const normalized = value => String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
